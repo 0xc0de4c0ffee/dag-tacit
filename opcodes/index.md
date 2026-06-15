@@ -8,7 +8,7 @@
 | Opcode | Name | Section | Status | Wire Format Doc |
 |--------|------|---------|--------|-----------------|
 | `0x21` | T_CETCH | §5.1 | ✅ Shipped | [`0x21-cetch.md`](./0x21-cetch.md) |
-| `0x22` | T_CXFER_BPP | CXFER-BPP §5.47 | ✅ Shipped | [`0x22-cxfer-bpp.md`](./0x22-cxfer-bpp.md) |
+| `0x22` | T_CXFER_BPP | SPEC §5.21 | ✅ Shipped | [`0x22-cxfer-bpp.md`](./0x22-cxfer-bpp.md) |
 | `0x23` | T_CXFER | §5.2 | ✅ Shipped | [`0x23-cxfer.md`](./0x23-cxfer.md) |
 | `0x24` | T_MINT | §5.3 | ✅ Shipped | [`0x24-t-mint.md`](./0x24-t-mint.md) |
 | `0x25` | T_BURN | §5.4 | ✅ Shipped | [`0x25-t-burn.md`](./0x25-t-burn.md) |
@@ -62,9 +62,9 @@ The canonical opcode table in [`tacit-spec/SPEC.md §1.1`](../tacit-spec/SPEC.md
 | Status | Count | Key hex ranges |
 |--------|-------|----------------|
 | ✅ **Shipped** | 30 | `0x21`–`0x28`, `0x37`–`0x38`, `0x43`–`0x47`, `0x49`–`0x4C`, `0x4F`, `0x57`–`0x5C` |
-| 📝 **Drafted** | 27 | `0x2D`–`0x36`, `0x39`–`0x3E`, `0x50`–`0x56`, `0x60`–`0x63` |
+| 📝 **Drafted** | 23 | `0x2D`–`0x36`, `0x39`–`0x3E`, `0x50`–`0x56` |
 | 🔒 **Reserved** | 9 | `0x3F`–`0x42`, `0x48`, `0x4D`–`0x4E`, `0x5D`–`0x5E` |
-| ⬜ **Free** | 151 | `0x5F`, `0x64`–`0xFF` |
+| ⬜ **Free** | 161 | `0x5F`–`0xFF` |
 
 > Each opcode file in this directory contains: wire format table → constraints → TypeScript interface → decode function stub, referencing the authoritative [`tacit-spec/SPEC.md`](../tacit-spec/SPEC.md).
 >

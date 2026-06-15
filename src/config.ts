@@ -52,8 +52,8 @@ export const OPCODES_INFO: Record<string, OpcodeInfo> = {
   T_SWAP_BATCH:     { value: 0x2F, name: 'T_SWAP_BATCH',     status: 'drafted', source: 'AMM.md §5.16' },
   T_INTENT_ATTEST:  { value: 0x30, name: 'T_INTENT_ATTEST',  status: 'drafted', source: 'AMM.md §5.17' },
   T_PROTOCOL_FEE_CLAIM: { value: 0x31, name: 'T_PROTOCOL_FEE_CLAIM', status: 'drafted', source: 'AMM.md §5.18' },
-  T_SWAP_VAR:       { value: 0x32, name: 'T_SWAP_VAR',       status: 'drafted', source: 'SPEC-SWAP-VAR-AMENDMENT.md §5.20' },
-  T_SWAP_ROUTE:     { value: 0x33, name: 'T_SWAP_ROUTE',     status: 'drafted', source: 'SPEC-SWAP-ROUTE-AMENDMENT.md §5.22' },
+  T_SWAP_VAR:       { value: 0x32, name: 'T_SWAP_VAR',       status: 'drafted', source: 'SPEC §5.20' },
+  T_SWAP_ROUTE:     { value: 0x33, name: 'T_SWAP_ROUTE',     status: 'drafted', source: 'SPEC §5.22' },
   T_FARM_INIT:      { value: 0x34, name: 'T_FARM_INIT',      status: 'drafted', source: 'SPEC-AMM-FARM-AMENDMENT.md §5.40' },
   T_LP_BOND:        { value: 0x35, name: 'T_LP_BOND',        status: 'drafted', source: 'SPEC-AMM-FARM-AMENDMENT.md §5.41' },
   T_LP_UNBOND:      { value: 0x36, name: 'T_LP_UNBOND',      status: 'drafted', source: 'SPEC-AMM-FARM-AMENDMENT.md §5.42' },
@@ -98,14 +98,6 @@ export const OPCODES_INFO: Record<string, OpcodeInfo> = {
   // ── Reserved preauth follow-ups (SPEC.md §1.1) ──
   T_PREAUTH_BID_BATCH: { value: 0x5D, name: 'T_PREAUTH_BID_BATCH', status: 'reserved', source: 'SPEC.md §1.1' },
   T_PREAUTH_MATCH:     { value: 0x5E, name: 'T_PREAUTH_MATCH',     status: 'reserved', source: 'SPEC.md §1.1' },
-
-  // ── Bridge opcodes (SPEC-TETH-BRIDGE-AMENDMENT.md §§5.60-5.63, drafted) ──
-  T_BRIDGE_DEPOSIT:  { value: 0x60, name: 'T_BRIDGE_DEPOSIT',  status: 'drafted', source: 'SPEC-TETH-BRIDGE-AMENDMENT.md §5.60' },
-  T_BRIDGE_BURN:     { value: 0x61, name: 'T_BRIDGE_BURN',     status: 'drafted', source: 'SPEC-TETH-BRIDGE-AMENDMENT.md §5.61' },
-  T_BRIDGE_ROTATE:   { value: 0x62, name: 'T_BRIDGE_ROTATE',   status: 'drafted', source: 'SPEC-TETH-BRIDGE-AMENDMENT.md §5.62' },
-  T_BRIDGE_NOTE:     { value: 0x63, name: 'T_BRIDGE_NOTE',     status: 'drafted', source: 'SPEC-TETH-BRIDGE-AMENDMENT.md §5.63' },
-  // NOTE: BRIDGE.md separately references T_BRIDGE_EXPORT (0x63) and T_BRIDGE_IMPORT (0x64) for
-  // UTXO fungibility — not yet formalized. This may collide with T_BRIDGE_NOTE upstream.
 
   // ── Drafted governance opcodes ──
   T_GOV_PROPOSAL:      { value: 0x50, name: 'T_GOV_PROPOSAL',      status: 'drafted', source: 'SPEC-GOVERNANCE-AMENDMENT.md' },
