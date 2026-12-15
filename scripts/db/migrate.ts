@@ -1,92 +1,90 @@
 #!/usr/bin/env bun
-import { readFileSync, existsSync, mkdirSync, rmSync, readdirSync } from 'fs'
+import { readFileSync, existsSync, mkdirSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
-import { execSync } from 'child_process'
+import { createHash } from 'crypto'
 import { Database } from 'bun:sqlite'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const ROOT = resolve(__dirname, '../..')
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const MIGRATIONS_DIR = resolve(ROOT, 'drizzle')
-
-const cliArgs = process.argv.slice(2)
-const force = cliArgs.includes('--force')
-const outDir = (() => {
-  const i = cliArgs.indexOf('--out-dir')
-  return i >= 0 ? resolve(cliArgs[i + 1]) : resolve(ROOT, 'out', 'sqlite')
-})()
-const DB_PATH = resolve(outDir, 'dag-tacit.sqlite')
-
-// Auto-generate if no migration files exist
-if (!existsSync(MIGRATIONS_DIR) || readdirSync(MIGRATIONS_DIR).filter(f => f.endsWith('.sql')).length === 0) {
-  console.log('[migrate] no migrations found — generating from schema...')
-  execSync('bun drizzle-kit generate', { stdio: 'inherit', cwd: ROOT })
-}
-
 const JOURNAL = resolve(MIGRATIONS_DIR, 'meta', '_journal.json')
-function getApplied(): Set<string> {
-  if (!existsSync(JOURNAL)) return new Set()
-  const j = JSON.parse(readFileSync(JOURNAL, 'utf8'))
-  return new Set<string>((j.entries || []).map((e: any) => e.tag))
+
+function statements(sql: string): string[] {
+  return sql.split('--> statement-breakpoint').map(s => s.trim()).filter(Boolean)
 }
 
-const ALL_TABLES = ['vouts', 'vins', 'txs', 'assets', 'blocks']
+function objects(db: Database): Map<string, string> {
+  const rows = db.prepare("SELECT name, type, sql FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%' AND name != '__dag_migrations' AND sql IS NOT NULL").all() as { name: string; type: string; sql: string }[]
+  return new Map(rows.map(row => [`${row.type}:${row.name}`, row.sql.replace(/\s+/g, ' ').replace(/\s*([(),])\s*/g, '$1').replace(/[`"\[\]]/g, '').toLowerCase()]))
+}
 
-export function dropTables(db: Database): void {
-  db.run('PRAGMA foreign_keys = OFF')
-  for (const t of ALL_TABLES) {
-    db.run(`DROP TABLE IF EXISTS ${t}`)
-  }
-  // Also drop indexes
-  const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'").all() as { name: string }[]
-  for (const idx of indexes) {
-    db.run(`DROP INDEX IF EXISTS ${idx.name}`)
+function matchesBaseline(db: Database, sql: string): boolean {
+  const expected = new Database(':memory:')
+  try {
+    for (const statement of statements(sql)) expected.run(statement)
+    const actual = objects(db)
+    const baseline = objects(expected)
+    return actual.size === baseline.size && [...baseline].every(([key, value]) => actual.get(key) === value)
+  } finally {
+    expected.close()
   }
 }
 
-function main() {
-  mkdirSync(resolve(DB_PATH, '..'), { recursive: true })
-  const db = new Database(DB_PATH)
-  db.run('PRAGMA journal_mode = WAL')
-  const applied = getApplied()
+export function migrate(db: Database, dir = MIGRATIONS_DIR): void {
+  const journal = JSON.parse(readFileSync(resolve(dir, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] }
+  if (!Array.isArray(journal.entries) || !journal.entries.length) throw new Error('Migration journal has no entries')
+  const migrations = journal.entries.map(({ tag }) => {
+    if (!/^[\w-]+$/.test(tag)) throw new Error(`Invalid migration tag: ${tag}`)
+    const sql = readFileSync(resolve(dir, `${tag}.sql`), 'utf8')
+    return { tag, sql, hash: createHash('sha256').update(sql).digest('hex') }
+  })
+  if (new Set(migrations.map(m => m.tag)).size !== migrations.length) throw new Error('Duplicate migration tags')
 
-  if (force) {
-    dropTables(db)
-    // Reset journal by deleting the entries
-    const metaDir = resolve(MIGRATIONS_DIR, 'meta')
-    if (existsSync(metaDir)) {
-      const files = readdirSync(metaDir).filter(f => f.endsWith('.json'))
-      for (const f of files) {
-        rmSync(resolve(metaDir, f))
+  db.run('BEGIN IMMEDIATE')
+  try {
+    const hasHistory = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='__dag_migrations'").get()
+    const existing = objects(db)
+    if (!hasHistory && existing.size) {
+      if (!matchesBaseline(db, migrations[0]!.sql)) {
+        throw new Error('Existing database does not match baseline migration; manual review required (no changes made)')
       }
     }
-  }
-
-  const files = readdirSync(MIGRATIONS_DIR)
-    .filter(f => f.endsWith('.sql'))
-    .sort()
-
-  for (const file of files) {
-    if (!force && applied.has(file)) continue
-    const sql = readFileSync(resolve(MIGRATIONS_DIR, file), 'utf8')
-    const statements = sql.split('--> statement-breakpoint')
-    for (const stmt of statements) {
-      const s = stmt.trim()
-      if (!s) continue
-      try {
-        db.run(s)
-      } catch (e: any) {
-        // Gracefully handle "already exists" errors
-        if (e.message?.includes('already exists')) continue
-        throw e
-      }
+    db.run('CREATE TABLE IF NOT EXISTS __dag_migrations (tag TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL, applied_at INTEGER NOT NULL)')
+    if (!hasHistory && existing.size) {
+      db.prepare('INSERT INTO __dag_migrations (tag, hash, applied_at) VALUES (?, ?, ?)').run(migrations[0]!.tag, migrations[0]!.hash, Date.now())
+      console.log(`  ✓ ${migrations[0]!.tag} (verified existing schema)`)
     }
-    if (!applied.has(file)) applied.add(file)
-    console.log(`  ${force ? '↻' : '✓'} ${file}`)
+    const applied = db.prepare('SELECT tag, hash FROM __dag_migrations').all() as { tag: string; hash: string }[]
+    for (const row of applied) {
+      const migration = migrations.find(m => m.tag === row.tag)
+      if (!migration || migration.hash !== row.hash) throw new Error(`Unknown or modified applied migration: ${row.tag}`)
+    }
+    for (const migration of migrations) {
+      if (applied.some(row => row.tag === migration.tag)) continue
+      for (const statement of statements(migration.sql)) db.run(statement)
+      db.prepare('INSERT INTO __dag_migrations (tag, hash, applied_at) VALUES (?, ?, ?)').run(migration.tag, migration.hash, Date.now())
+      console.log(`  ✓ ${migration.tag}`)
+    }
+    db.run('COMMIT')
+  } catch (error) {
+    db.run('ROLLBACK')
+    throw error
   }
-
-  db.close()
-  console.log(`Migrations: ${files.length} files${force ? ' (forced)' : ''}`)
 }
 
-main()
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  if (args.includes('--force')) throw new Error('--force is not supported: migrations never drop or reset existing data')
+  const index = args.indexOf('--out-dir')
+  if (index >= 0 && !args[index + 1]) throw new Error('--out-dir requires a path')
+  const outDir = index >= 0 ? resolve(args[index + 1]!) : resolve(ROOT, 'out', 'sqlite')
+  if (!existsSync(JOURNAL)) throw new Error('Migration journal missing; generate migrations separately before migrating')
+  mkdirSync(outDir, { recursive: true })
+  const db = new Database(resolve(outDir, 'dag-tacit.sqlite'))
+  try {
+    db.run('PRAGMA foreign_keys = ON')
+    migrate(db)
+  } finally {
+    db.close()
+  }
+}

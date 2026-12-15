@@ -4,23 +4,28 @@ import { basename, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { dirname } from 'path'
 import { CarReader } from '@ipld/car'
-import { loadConfig, TACIT_GENESIS_HEIGHT } from '../../src/config.ts'
-import { createBitcoinRpcClient } from '../../src/lib/rpc.ts'
+import { loadConfig, TACIT_GENESIS_HEIGHT } from '../../src/common/index.ts'
+import { createBitcoinRpcClient } from '../lib/infra.ts'
+import { loadDotEnv, NETWORK_CLI_HELP, parseNetworkCli } from '../utils.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '../..')
-const CAR_DIR = resolve(ROOT, 'out', 'car')
+loadDotEnv(ROOT)
 const cfg = loadConfig()
 const DEFAULT_API = cfg.ipfsApiUrl
 const DEFAULT_GATEWAY = cfg.ipfsGatewayUrl
 
-async function getTipHeight(): Promise<number> {
-  const rpc = createBitcoinRpcClient(cfg.bitcoinRpcUrl)
+function getRuntimeCli(args: string[]) {
+  return parseNetworkCli(args, ROOT)
+}
+
+async function getTipHeight(rpcUrl = cfg.bitcoinRpcUrl): Promise<number> {
+  const rpc = createBitcoinRpcClient(rpcUrl)
   return rpc('getblockcount') as Promise<number>
 }
 
-function getLastStoredHeight(root = ROOT): number | null {
-  const indexFile = resolve(root, 'out', 'tacit-blocks', 'index.json')
+function getLastStoredHeight(dataRoot = resolve(ROOT, 'out')): number | null {
+  const indexFile = resolve(dataRoot, 'tacit-blocks', 'index.json')
   if (!existsSync(indexFile)) return null
   const index = JSON.parse(readFileSync(indexFile, 'utf8')) as { blocks?: { height: number }[] }
   const blocks = index.blocks || []
@@ -32,12 +37,17 @@ const argv = process.argv.slice(2)
 const flags = new Map<string, string | boolean>()
 const positionals: string[] = []
 
+const BOOLEAN_FLAGS = new Set([
+  '--dry-run', '--verbose', '-v', '--help', '-h',
+  '--mainnet', '--signet', '--testnet', '--testnet4', '--regtest',
+])
+
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i]
   if (arg.startsWith('-')) {
     const [key, inline] = arg.split('=', 2)
     if (inline !== undefined) flags.set(key, inline)
-    else if (argv[i + 1] && !argv[i + 1].startsWith('-')) flags.set(key, argv[++i])
+    else if (!BOOLEAN_FLAGS.has(key) && argv[i + 1] && !argv[i + 1].startsWith('-')) flags.set(key, argv[++i])
     else flags.set(key, true)
   } else {
     positionals.push(arg)
@@ -73,13 +83,15 @@ Options:
   --dry-run            Resolve and inspect CAR without importing
   --threads, -t <n>    Import concurrency (default: 3)
   --verbose, -v        Show full API URLs and curl commands
-  --from <height>      Start BTC height (inclusive). Defaults to last stored block, or genesis.
-  --to <height>        End BTC height (inclusive). Defaults to current chain tip.`)
+  --from <height>      Start BTC height (inclusive). Defaults to last stored block, or network init height.
+  --to <height>        End BTC height (inclusive). Defaults to current chain tip.
+
+${NETWORK_CLI_HELP}`)
   process.exit(0)
 }
 
-export function carPathForArgs(flags: Map<string, string | boolean>, positionals: string[], root = ROOT): string {
-  const carDir = resolve(root, 'out', 'car')
+export function carPathForArgs(flags: Map<string, string | boolean>, positionals: string[], root = ROOT, dataRoot = resolve(root, 'out')): string {
+  const carDir = resolve(dataRoot, 'car')
   const command = positionals[0]
   const commandValue = positionals[1]
 
@@ -163,8 +175,14 @@ async function importCar(file: string): Promise<string> {
   return body.trim()
 }
 
-export async function resolveFiles(flags: Map<string, string | boolean>, positionals: string[], root = ROOT): Promise<string[]> {
-  const carDir = resolve(root, 'out', 'car')
+export async function resolveFiles(
+  flags: Map<string, string | boolean>,
+  positionals: string[],
+  root = ROOT,
+  options?: { dataRoot?: string; startHeight?: number; rpcUrl?: string }
+): Promise<string[]> {
+  const dataRoot = options?.dataRoot ?? resolve(root, 'out')
+  const carDir = resolve(dataRoot, 'car')
   if (flags.has('--from') || flags.has('--to')) {
     let from = flags.has('--from') ? Number(flags.get('--from')) : null
     let to = flags.has('--to') ? Number(flags.get('--to')) : null
@@ -173,11 +191,11 @@ export async function resolveFiles(flags: Map<string, string | boolean>, positio
     if (to !== null && !Number.isFinite(to)) throw new Error(`Invalid --to value: ${flags.get('--to')}`)
 
     if (from === null) {
-      from = getLastStoredHeight(root) ?? TACIT_GENESIS_HEIGHT
+      from = getLastStoredHeight(dataRoot) ?? options?.startHeight ?? TACIT_GENESIS_HEIGHT
       if (verbose) console.log(`[resolve] --from not set; using stored/genesis: ${from}`)
     }
     if (to === null) {
-      to = await getTipHeight()
+      to = await getTipHeight(options?.rpcUrl ?? cfg.bitcoinRpcUrl)
       if (verbose) console.log(`[resolve] --to not set; using chain tip: ${to}`)
     }
 
@@ -191,13 +209,18 @@ export async function resolveFiles(flags: Map<string, string | boolean>, positio
     if (matches.length === 0) throw new Error(`No block CARs found in range ${from}-${to}`)
     return matches.map(m => resolve(carDir, m.file))
   }
-  return [carPathForArgs(flags, positionals, root)]
+  return [carPathForArgs(flags, positionals, root, dataRoot)]
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (flags.has('--help') || flags.has('-h')) usage()
   try {
-    const files = await resolveFiles(flags, positionals)
+    const cli = getRuntimeCli(argv)
+    const files = await resolveFiles(flags, positionals, ROOT, {
+      dataRoot: cli.dataRoot,
+      startHeight: cli.config.startHeight,
+      rpcUrl: cli.config.bitcoinRpcUrl,
+    })
     if (files.length === 0) {
       console.log('[done] No CAR files to import')
       process.exit(0)

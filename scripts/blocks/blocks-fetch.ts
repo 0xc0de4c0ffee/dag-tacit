@@ -3,69 +3,91 @@ import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { CID } from 'multiformats/cid'
-import { loadConfig } from '../../src/config.ts'
-import { createBitcoinRpcClient, fetchVerboseBlock } from '../../src/lib/rpc.ts'
-import { extractEnvelopeContent, decodePayload, witnessHasTacitMagicHex } from '../../src/lib/envelope.ts'
-import { bytesToHex } from '../../src/lib/dag-cbor.ts'
-import { jsonNode, utcDay } from '../../src/lib/utils.ts'
-import { processBlock } from '../../src/blocks/blocks-nodes.ts'
-import { buildBlockCarFile } from '../../src/blocks/blocks-car.ts'
-import { flagValue } from '../utils.ts'
-import type { BitcoinTx, DebugTx, ProcessedBlock } from '../../src/types.ts'
+import { createBitcoinRpcClient, fetchVerboseBlockWithPrevouts } from '../lib/infra.ts'
+import { TacitEnvelopeScanner as EnvelopeIndexer, isIndexable } from '../../src/validator/envelope.ts'
+import { captureRpcTx, validateRpcBlock } from '../../src/validator/bitcoin.ts'
+import { bytesToHex, processBlock } from '../../src/indexer/index.ts'
+import { buildBlockCarFile } from '../../src/indexer/car.ts'
+import { flagValue, jsonNode, loadDotEnv, NETWORK_CLI_HELP, parseNetworkCli, utcDay } from '../utils.ts'
+import type { BitcoinBlock, BitcoinTx, DebugTx, ProcessedBlock } from '../../src/common/index.ts'
+import { nextFetchedBlock } from './fetch-progress.ts'
+import { assertRpcNetwork } from './rpc-network.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '../..')
-const OUT_DIR = resolve(ROOT, 'out', 'tacit-blocks')
-const DAG_DIR = resolve(ROOT, 'out', 'dag-nodes')
-const CAR_DIR = resolve(ROOT, 'out', 'car', 'blocks')
-const DEBUG_DIR = resolve(ROOT, 'out', 'debug')
-const OUT_REL = 'out/tacit-blocks'
-mkdirSync(OUT_DIR, { recursive: true })
-mkdirSync(DAG_DIR, { recursive: true })
-mkdirSync(CAR_DIR, { recursive: true })
-mkdirSync(DEBUG_DIR, { recursive: true })
 
-const config = loadConfig()
-const START_HEIGHT = config.startHeight
+loadDotEnv(ROOT)
+
 const argv = process.argv.slice(2)
-const force = argv.includes('--force')
-const writeDag = argv.includes('--dag')
-const writeCar = argv.includes('--car')
-const writeDebug = argv.includes('--debug')
 
 if (argv.includes('--help') || argv.includes('-h')) {
   console.log(`Usage: bun run fetch [options]
 
 Fetch Bitcoin blocks via RPC, filter Tacit transactions, and store artifacts.
+Outputs live under DAG_TACIT_OUT / --out (default out/ on mainnet; out/<network>/default when a network flag is passed).
 
 Outputs:
-  Raw tacit-block JSON (always):      out/tacit-blocks/
-  CAR files (with --car):             out/car/blocks/       ← RECOMMENDED
-  DAG-CBOR JSON (with --dag):         out/dag-nodes/        ← debug/testing only
+  Raw tacit-block JSON (always):         <dataRoot>/tacit-blocks/
+  CAR files (with --car / --debug):      <dataRoot>/car/blocks/     ← RECOMMENDED
+  DAG-CBOR JSON (with --dag / --debug):  <dataRoot>/dag-nodes/
+  Raw RPC blocks (with --debug):         <dataRoot>/raw-rpc/        ← full RPC block JSON
 
 Options:
-  --from <height>    Starting BTC block height (default: resume from index or genesis ${START_HEIGHT})
+  --from <height>    Starting BTC block height (default: resume from index or network init height)
   --to <height>      Ending BTC block height (default: chain tip)
-  --force            Re-fetch and overwrite existing blocks
+  --force            Re-fetch an explicit --from/--to range (never wipe all raw captures)
   --car              Build CAR files (primary output format)
   --dag              Build DAG-CBOR JSON files (debug/testing only)
-  --debug            Write per-block debug JSON for failed txs
+  --debug            Write raw RPC blocks, DAG-CBOR JSON, CAR files, and per-block debug JSON
   -t, --threads N    Concurrency (default: 5)
-  --help, -h         Show this help`)
+  --help, -h         Show this help
+
+${NETWORK_CLI_HELP}`)
   process.exit(0)
 }
 
+const cli = parseNetworkCli(argv, ROOT)
+const config = cli.config
+const DATA_ROOT = cli.dataRoot
+const OUT_DIR = resolve(DATA_ROOT, 'tacit-blocks')
+const DAG_DIR = resolve(DATA_ROOT, 'dag-nodes')
+const CAR_DIR = resolve(DATA_ROOT, 'car', 'blocks')
+const DEBUG_DIR = resolve(DATA_ROOT, 'debug')
+const RAW_RPC_DIR = resolve(DATA_ROOT, 'raw-rpc')
+const OUT_REL = OUT_DIR
 
-const positional = argv.filter((a, i) => !a.startsWith('-') && !['-t', '--thread', '--threads'].includes(argv[i - 1]))
+const START_HEIGHT = config.startHeight
+const force = argv.includes('--force')
+const writeDebug = argv.includes('--debug')
+const writeDag = argv.includes('--dag') || writeDebug
+const writeCar = argv.includes('--car') || writeDebug
+
+if (!Number.isSafeInteger(START_HEIGHT) || START_HEIGHT < 0)
+  throw new Error(`Invalid START_HEIGHT for ${config.bitcoinNetwork}: ${START_HEIGHT}`)
+mkdirSync(OUT_DIR, { recursive: true })
+mkdirSync(DAG_DIR, { recursive: true })
+mkdirSync(CAR_DIR, { recursive: true })
+mkdirSync(DEBUG_DIR, { recursive: true })
+if (writeDebug) mkdirSync(RAW_RPC_DIR, { recursive: true })
+
+const VALUE_FLAGS = ['-t', '--thread', '--threads', '--from', '--to', '--out', '--rpc-url', '--network']
+const positional = argv.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.includes(argv[i - 1]))
+
+if (force && (!flagValue(argv, '--from') || !flagValue(argv, '--to'))) {
+  console.error('--force requires explicit --from and --to heights; refusing unbounded raw-capture replacement')
+  process.exit(1)
+}
 
 if (!config.bitcoinRpcUrl || config.bitcoinRpcUrl.includes('YOUR_KEY')) {
-  console.error('Error: BITCOIN_RPC_URL not configured')
-  console.error('Copy .env.example to .env and set your RPC URL, or set BITCOIN_RPC_URL environment variable')
+  console.error(`Error: Bitcoin RPC URL not configured for ${config.bitcoinNetwork}`)
+  console.error('Copy .env.example to .env and set BITCOIN_RPC_URL_<NETWORK>, or pass --rpc-url <url>')
   process.exit(1)
 }
 
 const CONCURRENCY = Math.max(1, parseInt(flagValue(argv, '-t', '--thread', '--threads') || '5'))
 const rpc = createBitcoinRpcClient(config.bitcoinRpcUrl)
+await assertRpcNetwork(rpc, config.bitcoinNetwork)
+const envelopeIndexer = new EnvelopeIndexer()
 let active = 0
 
 function tacitBlockFile(tacitBlock: number, height: number): string {
@@ -77,11 +99,17 @@ interface FetchedBlock {
   hash: string
   previousblockhash: string | null
   time: number
+  merkleroot?: string
+  version?: number
+  bits?: string
+  nonce?: number
   tx_count: number
   tacit_count: number
   debug_count: number
   txs: BitcoinTx[]
   debug_txs: DebugTx[]
+  allTxids?: string[]
+  rawRpcBlock?: BitcoinBlock
 }
 
 async function fetchBlock(height: number): Promise<FetchedBlock | null> {
@@ -89,7 +117,8 @@ async function fetchBlock(height: number): Promise<FetchedBlock | null> {
   active++
   console.log(`[fetch] #${height} getblock start active=${active}`)
   try {
-    const block = await fetchVerboseBlock(rpc, height)
+    const block = await fetchVerboseBlockWithPrevouts(rpc, height)
+    validateRpcBlock(block, height)
     console.log(`[fetch] #${height} getblock done: ${block.nTx} txs in ${((Date.now() - tFetch) / 1000).toFixed(2)}s active=${active}`)
 
     const tScan = Date.now()
@@ -98,56 +127,18 @@ async function fetchBlock(height: number): Promise<FetchedBlock | null> {
     let candidates = 0
     for (let txIndex = 0; txIndex < block.tx.length; txIndex++) {
       const tx = block.tx[txIndex]
-      const witnessHex = tx.vin?.[0]?.txinwitness?.[1]
-      if (!witnessHex || !witnessHasTacitMagicHex(witnessHex)) continue
+      const scan = envelopeIndexer.scan(tx)
+      if (!scan.observations.length && !scan.diagnostics.length) continue
       candidates++
-      const envelope = extractEnvelopeContent(tx)
-      if (envelope.ok) {
-        // All txs passing magic + version check are stored — opcode validation
-        // is separate (debug layer), so unknown opcodes remain available for
-        // future protocol upgrades.
-        const opCheck = decodePayload(envelope.payload)
-        if (!opCheck.ok) debugTxs.push({ txid: tx.txid, error: `opcode: ${opCheck.error}`, witness_hex: witnessHex } as DebugTx)
-        tacitTxs.push({
-          tx_index: txIndex,
-          txid: tx.txid,
-          hash: tx.hash,
-          version: tx.version ?? 0,
-          size: tx.size ?? 0,
-          weight: tx.weight ?? 0,
-          locktime: tx.locktime ?? 0,
-          fee: tx.fee ?? 0,
-          vin: (tx.vin ?? []).map(v => ({
-            txid: v.txid ?? '',
-            vout: v.vout ?? 0,
-            coinbase: v.coinbase,
-            scriptSig: v.scriptSig ? { asm: v.scriptSig.asm ?? '', hex: v.scriptSig.hex ?? '' } : undefined,
-            txinwitness: v.txinwitness ?? [],
-            sequence: v.sequence ?? 0,
-            prevout: v.prevout ? {
-              value: v.prevout.value ?? 0,
-              scriptPubKey: {
-                asm: v.prevout.scriptPubKey?.asm ?? '',
-                hex: v.prevout.scriptPubKey?.hex ?? '',
-                type: v.prevout.scriptPubKey?.type ?? '',
-                address: v.prevout.scriptPubKey?.address
-              }
-            } : undefined
-          })),
-          vout: (tx.vout ?? []).map(o => ({
-            value: o.value ?? 0,
-            n: o.n ?? 0,
-            scriptPubKey: {
-              asm: o.scriptPubKey?.asm ?? '',
-              hex: o.scriptPubKey?.hex ?? '',
-              type: o.scriptPubKey?.type ?? '',
-              address: o.scriptPubKey?.address,
-              addresses: o.scriptPubKey?.addresses
-            }
-          }))
-        } as BitcoinTx)
-      } else {
-        debugTxs.push({ txid: tx.txid, error: envelope.error, witness_hex: witnessHex } as DebugTx)
+      for (const diagnostic of scan.diagnostics)
+        debugTxs.push({ txid: tx.txid,
+          error: `vin[${diagnostic.vin}] ${diagnostic.reason}: ${diagnostic.detail}`,
+          witness_hex: diagnostic.witnessHex } as DebugTx)
+      if (isIndexable(scan)) {
+        // Index-all: every magic-bearing witness item (framed or malformed) is kept.
+        // Missing RPC fields are a source-integrity failure: stop before marking
+        // this Bitcoin height scanned.
+        tacitTxs.push(captureRpcTx(tx, txIndex, block.nTx!))
       }
     }
     console.log(`[scan]  #${height} candidates=${candidates} tacit=${tacitTxs.length} debug=${debugTxs.length} in ${((Date.now() - tScan) / 1000).toFixed(2)}s`)
@@ -157,11 +148,16 @@ async function fetchBlock(height: number): Promise<FetchedBlock | null> {
       hash: block.hash,
       previousblockhash: block.previousblockhash || null,
       time: block.time,
+      merkleroot: block.merkleroot,
+      version: block.version,
+      bits: block.bits,
+      nonce: block.nonce,
       tx_count: block.nTx ?? 0,
       tacit_count: 0,
       debug_count: debugTxs.length,
       txs: [],
-      debug_txs: debugTxs
+      debug_txs: debugTxs,
+      ...(writeDebug && debugTxs.length > 0 ? { rawRpcBlock: block } : {}),
     }
 
     return {
@@ -169,11 +165,17 @@ async function fetchBlock(height: number): Promise<FetchedBlock | null> {
       hash: block.hash,
       previousblockhash: block.previousblockhash || null,
       time: block.time,
-      tx_count: block.nTx,
+      merkleroot: block.merkleroot,
+      version: block.version,
+      bits: block.bits,
+      nonce: block.nonce,
+      tx_count: block.nTx ?? block.tx.length,
       tacit_count: tacitTxs.length,
       debug_count: debugTxs.length,
       txs: tacitTxs,
       debug_txs: debugTxs,
+      allTxids: block.tx.map(t => t.txid),
+      ...(writeDebug ? { rawRpcBlock: block } : {}),
     }
   } finally {
     active--
@@ -182,19 +184,18 @@ async function fetchBlock(height: number): Promise<FetchedBlock | null> {
 
 const fromFlag = flagValue(argv, '--from')
 const toFlag = flagValue(argv, '--to')
+if (force && (!/^\d+$/.test(fromFlag ?? '') || !/^\d+$/.test(toFlag ?? '') ||
+    !Number.isSafeInteger(Number(fromFlag)) || !Number.isSafeInteger(Number(toFlag)) ||
+    Number(fromFlag) < START_HEIGHT || Number(toFlag) < Number(fromFlag))) {
+  throw new Error('--force requires a valid bounded --from/--to range')
+}
 const start = fromFlag ? parseInt(fromFlag) : (positional[0] ? parseInt(positional[0]) : 0)
 const tip = await rpc('getblockcount') as number
 const end = toFlag ? parseInt(toFlag) : (positional[1] ? parseInt(positional[1]) : tip)
 
 let resume = start
 if (!start) {
-  if (force) {
-    // Wipe output dir to avoid mixing old and new data
-    if (existsSync(OUT_DIR)) rmSync(OUT_DIR, { recursive: true })
-    mkdirSync(OUT_DIR, { recursive: true })
-    resume = START_HEIGHT
-    console.log(`--force: starting from Tacit genesis height #${START_HEIGHT}`)
-  } else if (existsSync(resolve(OUT_DIR, 'index.json'))) {
+  if (existsSync(resolve(OUT_DIR, 'index.json'))) {
     const idx = JSON.parse(readFileSync(resolve(OUT_DIR, 'index.json'), 'utf8')) as { blocks?: { height: number }[]; scanned_to?: number }
     if (typeof idx.scanned_to === 'number') {
       resume = idx.scanned_to + 1
@@ -215,6 +216,9 @@ if (!start) {
 const idxFilePath = resolve(OUT_DIR, 'index.json')
 if (existsSync(idxFilePath)) {
   const idx = JSON.parse(readFileSync(idxFilePath, 'utf8')) as IndexData
+  if (idx.network !== undefined && idx.network !== config.bitcoinNetwork ||
+      idx.network === undefined && config.bitcoinNetwork !== 'mainnet')
+    throw new Error('Capture index network mismatch before reorg check')
   if (idx.blocks.length > 0 || typeof idx.scanned_to === 'number') {
     const reorgDepth = config.reorgDepth
     const checkHeight = typeof idx.scanned_to === 'number' ? idx.scanned_to : idx.blocks[idx.blocks.length - 1].height
@@ -251,12 +255,12 @@ if (existsSync(idxFilePath)) {
         }
 
         // Clean dag-nodes
-        const dagIdxPath = resolve(ROOT, 'out', 'dag-nodes', 'index.json')
+        const dagIdxPath = resolve(DAG_DIR, 'index.json')
         if (existsSync(dagIdxPath)) {
           const dagIdx = JSON.parse(readFileSync(dagIdxPath, 'utf8')) as { blocks: { height: number; file: string }[] }
           const dagRemoved = dagIdx.blocks.filter(b => b.height >= cutoff)
           for (const dr of dagRemoved) {
-            const fp = resolve(ROOT, 'out', 'dag-nodes', dr.file)
+            const fp = resolve(DAG_DIR, dr.file)
             if (existsSync(fp)) rmSync(fp)
           }
           dagIdx.blocks = dagIdx.blocks.filter(b => b.height < cutoff)
@@ -264,19 +268,19 @@ if (existsSync(idxFilePath)) {
         }
 
         // Clean car blocks (per-day index structure)
-        const carIdxPath = resolve(ROOT, 'out', 'car', 'blocks', 'index.json')
+        const carIdxPath = resolve(CAR_DIR, 'index.json')
         if (existsSync(carIdxPath)) {
           const carIdx = JSON.parse(readFileSync(carIdxPath, 'utf8')) as { days?: Record<string, string>; cars?: { btc_from: number; file: string }[] }
           if (carIdx.days) {
             const remaining: Record<string, string> = {}
             for (const [day, relPath] of Object.entries(carIdx.days)) {
-              const dayIdxPath = resolve(ROOT, 'out', 'car', 'blocks', relPath)
+              const dayIdxPath = resolve(CAR_DIR, relPath)
               if (existsSync(dayIdxPath)) {
                 const dayIdx = JSON.parse(readFileSync(dayIdxPath, 'utf8')) as { cars: { height: number; file: string }[] }
                 const kept = dayIdx.cars.filter(c => c.height < cutoff)
                 const carRemoved = dayIdx.cars.filter(c => c.height >= cutoff)
                 for (const cr of carRemoved) {
-                  const fp = resolve(ROOT, 'out', 'car', 'blocks', day, cr.file)
+                  const fp = resolve(dirname(dayIdxPath), cr.file)
                   if (existsSync(fp)) rmSync(fp)
                 }
                 if (kept.length) {
@@ -293,7 +297,7 @@ if (existsSync(idxFilePath)) {
           } else if (carIdx.cars) {
             const carRemoved = carIdx.cars.filter(c => c.btc_from >= cutoff)
             for (const cr of carRemoved) {
-              const fp = resolve(ROOT, 'out', 'car', cr.file)
+              const fp = resolve(DATA_ROOT, 'car', cr.file)
               if (existsSync(fp)) rmSync(fp)
             }
             carIdx.cars = carIdx.cars.filter(c => c.btc_from < cutoff)
@@ -303,7 +307,7 @@ if (existsSync(idxFilePath)) {
 
         // Clean car range/daily indices
         for (const sub of ['range', 'daily']) {
-          const subIdx = resolve(ROOT, 'out', 'car', sub, 'index.json')
+          const subIdx = resolve(DATA_ROOT, 'car', sub, 'index.json')
           if (existsSync(subIdx)) rmSync(subIdx)
         }
 
@@ -337,6 +341,7 @@ const seen = new Set<number>()
 const processed = new Set<number>()
 
 interface IndexData {
+  network?: string
   blocks: { tacit_block: number; height: number; hash: string; time: number; tacit_count: number; file: string }[]
   total_envs: number
   range?: [number, number]
@@ -347,11 +352,17 @@ interface IndexData {
 
 function loadIndex(): IndexData {
   const f = resolve(OUT_DIR, 'index.json')
-  if (!existsSync(f)) return { blocks: [], total_envs: 0 }
-  return JSON.parse(readFileSync(f, 'utf8'))
+  if (!existsSync(f)) return { network: config.bitcoinNetwork, blocks: [], total_envs: 0 }
+  const index = JSON.parse(readFileSync(f, 'utf8')) as IndexData
+  if (index.network !== undefined && index.network !== config.bitcoinNetwork)
+    throw new Error(`Capture network mismatch: ${index.network} != ${config.bitcoinNetwork}`)
+  if (index.network === undefined && config.bitcoinNetwork !== 'mainnet')
+    throw new Error('Unlabeled capture index cannot be reused for non-mainnet')
+  return index
 }
 
 function saveIndex(idxData: IndexData): void {
+  idxData.network = config.bitcoinNetwork
   idxData.blocks.sort((a, b) => a.height - b.height)
   for (let i = 0; i < idxData.blocks.length; i++) idxData.blocks[i].tacit_block = i
   const hs = idxData.blocks.map(b => b.height)
@@ -374,6 +385,7 @@ if (typeof index.scanned_to === 'number') {
 }
 const completed = new Map<number, { result: FetchedBlock | null; error?: Error }>()
 let nextCommit = resume
+let firstFetchFailure: { height: number; error: Error } | null = null
 
 function inferStage(error: string): string {
   if (error.includes('no witness') || error.includes('no envelope') || error.includes('bad magic') || error.includes('bad version')) return 'envelope'
@@ -381,20 +393,38 @@ function inferStage(error: string): string {
   return 'script'
 }
 
+function saveDebug(r: FetchedBlock): void {
+  if (!r.debug_count) return
+  writeFileSync(resolve(DEBUG_DIR, `${r.height}-debug.json`), JSON.stringify({
+    height: r.height,
+    hash: r.hash,
+    time: r.time,
+    tx_count: r.tx_count,
+    debug_count: r.debug_count,
+    debug_txs: r.debug_txs.map(d => ({
+      txid: d.txid,
+      tx_index: (d as unknown as { tx_index?: number }).tx_index,
+      error: d.error,
+      stage: inferStage(d.error),
+      witness_hex: d.witness_hex,
+    })),
+  }, null, 2) + '\n')
+}
+
 let prevBlockCid: CID | null = null
-let prevChecksum: Uint8Array | null = null
 
 function commitReady(): void {
-  while (completed.has(nextCommit)) {
-    const { result: r, error } = completed.get(nextCommit)!
+  while (!firstFetchFailure) {
+    const next = nextFetchedBlock(completed, nextCommit)
+    if (next.kind === 'waiting') return
+    if (next.kind === 'failed') {
+      firstFetchFailure = { height: nextCommit, error: next.error }
+      console.error(`  #${nextCommit} FAILED: ${next.error.message}; stopping ordered commits`)
+      return
+    }
+    const r = next.result
     completed.delete(nextCommit)
     processed.add(nextCommit)
-
-    if (error) {
-      console.error(`  #${nextCommit} FAILED: ${error.message}`)
-      nextCommit++
-      continue
-    }
 
     if (!r) {
       const rate = (done / ((Date.now() - t0) / 1000)).toFixed(1)
@@ -404,6 +434,12 @@ function commitReady(): void {
     }
 
     if (r.tacit_count === 0) {
+      saveDebug(r)
+      if (writeDebug && r.rawRpcBlock) {
+        const rawDir = resolve(RAW_RPC_DIR, utcDay(r.time))
+        mkdirSync(rawDir, { recursive: true })
+        writeFileSync(resolve(rawDir, `rpc-${r.height}.json`), JSON.stringify(r.rawRpcBlock) + '\n')
+      }
       const rate = (done / ((Date.now() - t0) / 1000)).toFixed(1)
       console.log(`[empty] #${nextCommit} no tacit txs (${done}/${heights.length}) ${rate} blk/s`)
       index.scanned_to = nextCommit
@@ -418,7 +454,13 @@ function commitReady(): void {
     const fileName = tacitBlockFile(tacitBlock, nextCommit)
     const subdirPath = resolve(OUT_DIR, day)
     mkdirSync(subdirPath, { recursive: true })
-    writeFileSync(resolve(subdirPath, fileName), JSON.stringify(r, null, 2) + '\n')
+    const { rawRpcBlock, ...filteredRecord } = r
+    writeFileSync(resolve(subdirPath, fileName), JSON.stringify(filteredRecord, null, 2) + '\n')
+    if (writeDebug && rawRpcBlock) {
+      const rawDir = resolve(RAW_RPC_DIR, day)
+      mkdirSync(rawDir, { recursive: true })
+      writeFileSync(resolve(rawDir, `rpc-${nextCommit}.json`), JSON.stringify(rawRpcBlock) + '\n')
+    }
     index.blocks.push({
       tacit_block: tacitBlock,
       height: nextCommit,
@@ -431,25 +473,8 @@ function commitReady(): void {
 
     index.scanned_to = nextCommit
     index.last_hash = r.hash
-    saveIndex(index)
 
-    // ── Per-block debug JSON (always written when there are debug txs) ──
-    if (r.debug_count > 0) {
-      writeFileSync(resolve(DEBUG_DIR, `${nextCommit}-debug.json`), JSON.stringify({
-        height: nextCommit,
-        hash: r.hash,
-        time: r.time,
-        tx_count: r.tx_count,
-        debug_count: r.debug_count,
-        debug_txs: r.debug_txs.map(d => ({
-          txid: d.txid,
-          tx_index: (d as unknown as { tx_index?: number }).tx_index,
-          error: d.error,
-          stage: inferStage(d.error),
-          witness_hex: d.witness_hex
-        }))
-      }, null, 2) + '\n')
-    }
+    saveDebug(r)
 
     // ── Per-block DAG + CAR ──
     let dagCid = ''
@@ -460,12 +485,17 @@ function commitReady(): void {
         hash: r.hash,
         previousblockhash: r.previousblockhash || null,
         time: r.time,
+        merkleroot: r.merkleroot,
+        bits: r.bits,
+        nonce: r.nonce,
+        version: r.version,
         nTx: r.tx_count,
         tx: r.txs
-      }, tacitBlock, prevBlockCid, prevChecksum)
+      }, tacitBlock, prevBlockCid, {
+        ...(r.allTxids ? { allBlockTxids: r.allTxids } : {}),
+      })
       if (processedBlock) {
         prevBlockCid = processedBlock.blockCid
-        prevChecksum = processedBlock.checksum
         dagCid = processedBlock.blockCid.toString()
       }
     }
@@ -476,7 +506,7 @@ function commitReady(): void {
       mkdirSync(dagSubdir, { recursive: true })
       const nodes: Record<string, unknown>[] = []
       for (const [key, entry] of processedBlock.cids) {
-        const role = key === 'block' ? 'block' : key === 'txs' ? 'txs' : key.startsWith('tx-') ? 'tx' : key.startsWith('vin-') ? 'vin' : key.startsWith('vout-') ? 'vout' : key.startsWith('witness-') ? 'witness' : 'unknown'
+        const role = key === 'block' ? 'block' : key.startsWith('tx-') ? 'tx' : key.startsWith('witness-') ? 'witness-raw' : 'unknown'
         const node = 'node' in entry ? jsonNode(entry.node) : null
         nodes.push({ key, cid: entry.cid.toString(), bytes_hex: bytesToHex(entry.bytes), role, node })
       }
@@ -495,6 +525,9 @@ function commitReady(): void {
       writeFileSync(resolve(carSubdir, carFileName), carBytes)
     }
 
+    // Commit scan progress only after every requested artifact is built.
+    // A failed DAG/CAR write must not make this height disappear on resume.
+    saveIndex(index)
     const rate = (done / ((Date.now() - t0) / 1000)).toFixed(1)
     const parts = [`  #${nextCommit}  ${r.tacit_count} envs`]
     if (dagCid) parts.push(`dag=${dagCid.slice(0, 12)}…`)
@@ -509,6 +542,7 @@ let fetchSkipped = 0
 
 await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
   while (true) {
+    if (firstFetchFailure) return
     const i = idx++
     if (i >= heights.length) return
     const h = heights[i]
@@ -534,6 +568,10 @@ await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
   }
 }))
 
+if (firstFetchFailure) {
+  const failure = firstFetchFailure as { height: number; error: Error }
+  throw new Error(`Fetch stopped at #${failure.height}: ${failure.error.message}; later heights were not committed`)
+}
 saveIndex(index)
 const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
 if (fetchSkipped) console.log(`[skip]  ${fetchSkipped} blocks already indexed`)

@@ -1,19 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import * as dagCbor from '@ipld/dag-cbor'
 import { CID } from 'multiformats/cid'
 import { CarReader } from '@ipld/car'
-import { loadConfig } from '../src/config.ts'
-import { OPCODE_NAMES } from '../src/config.ts'
-import { createBitcoinRpcClient, fetchVerboseBlock } from '../src/lib/rpc.ts'
-import { extractEnvelopeContent, extractTacitPayload, hasTacitEnvelope } from '../src/lib/envelope.ts'
-import { processBlock, buildVinEntry, buildVoutEntry } from '../src/blocks/blocks-nodes.ts'
-import { buildBlockCarFile, buildCarFile, buildBlockIndex, buildRangeRoot } from '../src/blocks/blocks-car.ts'
-import { encodeNode, hexToBytes } from '../src/lib/dag-cbor.ts'
-import { verifyPayload } from '../src/lib/verify.ts'
-import type { BitcoinBlock, ProcessedBlock } from '../src/types.ts'
+import { TacitEnvelopeScanner, txHasTacitEnvelopeStart } from '../src/validator/envelope.ts'
+import { processBlock, buildVinEntry, buildVoutEntry } from '../src/indexer/index.ts'
+import { buildBlockCarFile, buildCarFile, buildBlockIndex, buildRangeRoot } from '../src/indexer/car.ts'
+import { hexToBytes } from '../src/indexer/index.ts'
+import type { BitcoinBlock, ProcessedBlock } from '../src/common/index.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const FIXTURE_DIR = resolve(__dirname, 'fixtures')
@@ -21,90 +17,41 @@ const BLOCK_COUNT = 25
 const GENESIS = 948242
 
 // ---------------------------------------------------------------------------
-// Fixture management — fetch missing, skip cached, clean stale
+// Cached verbosity-2 genesis fixtures (checked in; no network or mutation)
 // ---------------------------------------------------------------------------
-async function ensureFixtures(): Promise<number[]> {
-  mkdirSync(FIXTURE_DIR, { recursive: true })
-
-  // Clean stale blocks outside [GENESIS, GENESIS + BLOCK_COUNT)
-  for (const f of readdirSync(FIXTURE_DIR)) {
-    if (f.startsWith('block-') && f.endsWith('.json')) {
-      const h = parseInt(f.slice(6, -5))
-      if (isNaN(h) || h < GENESIS || h >= GENESIS + BLOCK_COUNT) {
-        rmSync(resolve(FIXTURE_DIR, f))
-      }
-    }
-  }
-
-  // Check what's already cached on disk
-  const available: number[] = []
-  for (let i = 0; i < BLOCK_COUNT; i++) {
-    const height = GENESIS + i
-    const out = resolve(FIXTURE_DIR, `block-${height}.json`)
-    if (existsSync(out)) {
-      available.push(height)
-    }
-  }
-  if (available.length === BLOCK_COUNT) return available
-
-  // Try fetching missing blocks via RPC
-  const config = loadConfig()
-  const url = config.bitcoinRpcUrl
-  if (!url || url.includes('YOUR_KEY')) {
-    console.warn(`[fixtures] BITCOIN_RPC_URL not configured — ${available.length}/${BLOCK_COUNT} cached`)
-    return available
-  }
-
-  const rpc = createBitcoinRpcClient(url)
-
-  for (let i = 0; i < BLOCK_COUNT; i++) {
-    const height = GENESIS + i
-    const out = resolve(FIXTURE_DIR, `block-${height}.json`)
-    if (existsSync(out)) continue
-    try {
-      const block = await fetchVerboseBlock(rpc, height)
-      const raw: BitcoinBlock = {
-        height: block.height,
-        hash: block.hash,
-        previousblockhash: block.previousblockhash || null,
-        time: block.time,
-        nTx: block.nTx,
-        tx: block.tx
-      }
-      writeFileSync(out, JSON.stringify(raw, null, 2) + '\n')
-      available.push(height)
-      console.log(`[fetch] #${height} (${block.nTx} txs)`)
-    } catch (e) {
-      console.warn(`[fetch] #${height} failed:`, (e as Error).message)
-    }
-  }
-  return available
+const AVAILABLE: number[] = []
+for (let i = 0; i < BLOCK_COUNT; i++) {
+  const height = GENESIS + i
+  if (existsSync(resolve(FIXTURE_DIR, `block-${height}.json`))) AVAILABLE.push(height)
 }
-
-const AVAILABLE = await ensureFixtures()
-const READY = AVAILABLE.length === BLOCK_COUNT
 
 function loadBlock(height: number): BitcoinBlock {
   return JSON.parse(readFileSync(resolve(FIXTURE_DIR, `block-${height}.json`), 'utf8')) as BitcoinBlock
 }
 
-// Pre-process all blocks once for reuse across tests
+// Pre-process all blocks once for reuse across tests. Only Tacit-bearing blocks
+// advance the tacit block index, matching the archive chain contract.
 const ALL_BLOCKS: BitcoinBlock[] = []
 const ALL_PROCESSED: (ProcessedBlock | null)[] = []
-if (READY) {
-  for (let i = 0; i < BLOCK_COUNT; i++) {
-    ALL_BLOCKS.push(loadBlock(GENESIS + i))
-  }
-  let lastBlockCid: CID | null = null
-  for (let i = 0; i < BLOCK_COUNT; i++) {
-    const result = processBlock(ALL_BLOCKS[i], i, lastBlockCid)
-    ALL_PROCESSED.push(result)
-    if (result) lastBlockCid = result.blockCid
+let tacitBlockIndex = 0
+let lastBlockCid: CID | null = null
+for (let i = 0; i < AVAILABLE.length; i++) {
+  const block = loadBlock(GENESIS + i)
+  ALL_BLOCKS.push(block)
+  const result = processBlock(block, tacitBlockIndex, lastBlockCid)
+  ALL_PROCESSED.push(result)
+  if (result) {
+    lastBlockCid = result.blockCid
+    tacitBlockIndex++
   }
 }
-const VALID_BLOCKS = ALL_BLOCKS.filter((_, i) => ALL_PROCESSED[i] !== null)
 const VALID_PROCESSED = ALL_PROCESSED.filter((p): p is ProcessedBlock => p !== null)
 const VALID_COUNT = VALID_PROCESSED.length
+
+// Schema root: deterministic for the fixture's exact transaction/witness bytes.
+test('cached verbosity-2 genesis fixture root is deterministic', () => {
+  expect(ALL_PROCESSED[0]?.blockCid.toString()).toBe('bafyreiefctxbq22l4kl4qg27dfdoaoelc2uxuxccmuhfputl7hkmzcnn6q')
+})
 
 // ---------------------------------------------------------------------------
 // Meta test — confirms fixture readiness
@@ -119,25 +66,19 @@ describe('fixture availability', () => {
 // Envelope detection — loop all 25 blocks
 // ---------------------------------------------------------------------------
 describe('envelope across 25 blocks', () => {
-  if (!READY) return
+  const scanner = new TacitEnvelopeScanner()
   for (let i = 0; i < BLOCK_COUNT; i++) {
     const height = GENESIS + i
     const block = ALL_BLOCKS[i]
     test(`#${height} — detects tacit txs`, () => {
-      let count = 0
       for (const tx of block.tx) {
-        const w = tx.vin?.[0]?.txinwitness
-        if (!w || w.length < 2) continue
-        // Fast magic check (fetch-level)
-        if (!hasTacitEnvelope(w)) continue
-        // Envelope structure check (dag-level)
-        const envelope = extractEnvelopeContent(tx)
-        if (!envelope.ok) continue
-        // Full opcode validation (assets-level)
-        const payload = extractTacitPayload(tx)
-        if (!payload.ok) continue
-        count++
-        expect(payload.opcode).toBeTruthy()
+        if (!txHasTacitEnvelopeStart(tx)) continue
+        const scan = scanner.scan(tx)
+        expect(scan.observations.length + scan.malformed.length).toBeGreaterThan(0)
+        for (const observation of scan.observations) {
+          expect(observation.opcodeByte).toBeGreaterThanOrEqual(0)
+          expect(observation.opcodeByte).toBeLessThanOrEqual(0xff)
+        }
       }
     })
   }
@@ -147,7 +88,6 @@ describe('envelope across 25 blocks', () => {
 // Node builders — loop all 25 blocks
 // ---------------------------------------------------------------------------
 describe('nodes across 25 blocks', () => {
-  if (!READY) return
   for (let i = 0; i < BLOCK_COUNT; i++) {
     const height = GENESIS + i
     test(`#${height} — processBlock returns valid structure`, () => {
@@ -163,7 +103,7 @@ describe('nodes across 25 blocks', () => {
       expect('node' in blockEntry).toBe(true)
       if ('node' in blockEntry) {
         expect(Object.keys(blockEntry.node as object)).toEqual([
-          'height', 'hash', 'parent', 'block', 'tx', 'time', 'txs', 'v', 'checksum'
+          'height', 'hash', 'parent', 'block', 'tx', 'time', 'txs', 'v'
         ])
       }
 
@@ -182,12 +122,13 @@ describe('nodes across 25 blocks', () => {
     const tx = block.tx.find(t => t.vin?.[0]?.txinwitness && t.vin[0].txinwitness.length > 1)
     expect(tx).toBeDefined()
     const vin = tx!.vin[0]
-    const witnessCids = vin.txinwitness!.map(w => encodeNode(hexToBytes(w)).cid)
-    const { cid: witnessArrayCid } = encodeNode(witnessCids)
-    const node = buildVinEntry(vin, witnessArrayCid)
-    expect(Object.keys(node)).toEqual(['txid', 'vout', 'sequence', 'witness', 'sig', 'value', 'prevout'])
+    const witnessItems = vin.txinwitness!.map(w => hexToBytes(w))
+    const node = buildVinEntry(vin, witnessItems)
+    expect(Object.keys(node)).toEqual(['txid', 'vout', 'sequence', 'witness', 'sig', 'prevout'])
+    expect(node.prevout).toBeNull()
     expect(node.txid).toBeInstanceOf(Uint8Array)
-    expect(node.witness).toBeInstanceOf(CID)
+    expect(node.witness).toEqual(witnessItems)
+    expect(node.witness.every(item => item instanceof Uint8Array)).toBe(true)
   })
 
   test('genesis block — buildVoutEntry on real vout', () => {
@@ -203,8 +144,6 @@ describe('nodes across 25 blocks', () => {
 // CAR creation — loop all 25 blocks
 // ---------------------------------------------------------------------------
 describe('car across 25 blocks', () => {
-  if (!READY) return
-
   for (let i = 0; i < BLOCK_COUNT; i++) {
     const height = GENESIS + i
     test(`#${height} — buildBlockCarFile produces valid CAR`, async () => {
@@ -327,35 +266,25 @@ const EXTRA_FIXTURES = [
 ]
 
 describe('additional fixtures', () => {
+  const scanner = new TacitEnvelopeScanner()
   for (const fix of EXTRA_FIXTURES) {
-    const fp = resolve(FIXTURE_DIR, fix.file)
-    if (!existsSync(fp)) continue
-    const block = JSON.parse(readFileSync(fp, 'utf8')) as BitcoinBlock
-    for (let i = 0; i < block.tx.length; i++) {
-      const tx = block.tx[i]
-      const env = extractTacitPayload(tx)
-      if (!env.ok) continue
-      const opName = OPCODE_NAMES[env.payload[0]] || `0x${env.payload[0].toString(16)}`
-
-      test(`#${fix.height} tx[${i}] — ${opName} — envelope decoded`, () => {
-        expect(env.ok).toBe(true)
-        expect(env.payload[0]).toBeDefined()
-      })
-
-      test(`#${fix.height} tx[${i}] — ${opName} — verifyPayload returns result`, () => {
-        const r = verifyPayload(opName, env.payload, tx.txid, fix.height)
-        expect(r).toBeDefined()
-        // At minimum the opcode should be recognized (not all null)
-        const hasAnyValid = r.commitmentValid !== null || r.issuerSigValid !== null || r.burnValid !== null || r.blindingValid !== null
-        expect(hasAnyValid).toBe(true)
-      })
-
-      test(`#${fix.height} tx[${i}] — ${opName} — processBlock produces valid node`, () => {
-        const p = processBlock(block, 0, null)
-        expect(p).not.toBeNull()
-        expect(p!.blockCid).toBeDefined()
-        expect(p!.tacitTxCount).toBeGreaterThan(0)
-      })
-    }
+    test(`#${fix.height} matches declared opcodes and processes as a DAG`, () => {
+      const fp = resolve(FIXTURE_DIR, fix.file)
+      expect(existsSync(fp)).toBe(true)
+      const block = JSON.parse(readFileSync(fp, 'utf8')) as BitcoinBlock
+      const found = new Set<string>()
+      for (const tx of block.tx) {
+        for (const observation of scanner.scan(tx).observations) {
+          if (!observation.opcodeName) continue
+          found.add(observation.opcodeName)
+          expect(observation.payload[0]).toBeDefined()
+        }
+      }
+      expect(found).toEqual(new Set(fix.hasOpcodes))
+      const processed = processBlock(block, 0, null)
+      expect(processed).not.toBeNull()
+      expect(processed!.tacitTxCount).toBeGreaterThan(0)
+      expect(processed!.blockCid).toBeDefined()
+    })
   }
 })

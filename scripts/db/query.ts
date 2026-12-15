@@ -3,14 +3,14 @@ import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { openDb } from './client.ts'
 import * as s from './schema.ts'
-import { eq, and, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { existsSync, statSync } from 'fs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '../..')
 
 function usage() {
-  console.log(`Usage: bun run db:utxo [command] [args]\n\nCommands:\n  stats                  Show DB summary\n  tx <txid>              Show transaction with vins/vouts\n  address <addr>         Show address activity\n  asset <asset_id>       Show asset details`)
+  console.log(`Usage: bun run db:utxo [command] [args]\n\nArchive/index hints only; these results are NOT consensus-validated balances.\n\nCommands:\n  stats                  Show DB summary\n  tx <txid>              Show transaction with vins/vouts\n  address <addr>         Show address activity\n  asset <asset_id>       Show asset details`)
   process.exit(0)
 }
 
@@ -46,14 +46,16 @@ switch (cmd) {
     for (const v of vins) {
       const p = v.txidPrev ? `${v.txidPrev.slice(0, 16)}…:${v.voutPrev}` : 'coinbase'
       console.log(`  Vin #${v.vinIndex}: ${p}  val=${v.value}  addr=${v.prevoutAddress || '—'}`)
-      if (v.witness1) console.log(`    witness[1]=${v.witness1.slice(0, 40)}…`)
+      const witness1 = db.select({ dataHex: s.vinWitnessItems.dataHex }).from(s.vinWitnessItems)
+        .where(and(eq(s.vinWitnessItems.vinId, v.id), eq(s.vinWitnessItems.itemIndex, 1))).get()
+      if (witness1?.dataHex) console.log(`    witness[1]=${witness1.dataHex.slice(0, 40)}…`)
     }
     const vouts = db.select().from(s.vouts).where(eq(s.vouts.txId, tx.id)).orderBy(s.vouts.voutIndex).all()
     for (const v of vouts) {
       const spender = v.spentInTxId
         ? ` SPENT→${db.select({ txid: s.txs.txid }).from(s.txs).where(eq(s.txs.id, v.spentInTxId)).get()?.txid.slice(0, 16) || ''}…`
         : ' UNSPENT'
-      const tTag = v.isTacit ? ` [TACIT]` : ''
+      const tTag = v.isTacit ? ` [TACIT CANDIDATE — UNVERIFIED]` : ''
       console.log(`  Vout #${v.voutIndex}: ${v.value} sat  ${v.address}${tTag}${spender}`)
     }
     break
@@ -107,26 +109,12 @@ switch (cmd) {
       if (a.imageUri) console.log(`  Image: ${a.imageUri}`)
       if (a.etchTxid) console.log(`  Etch TX: ${a.etchTxid.slice(0, 32)}…`)
       if (a.kind === 't_petch') {
-        console.log(`  Cap: ${a.capAmount}  Mint limit: ${a.mintLimit}`)
-        const pct = a.capAmount ? ((a.mintedCount ?? 0) * (a.mintLimit ?? 1) / a.capAmount * 100).toFixed(1) : '?'
-        const remaining = a.capAmount ? a.capAmount - (a.mintedCount ?? 0) * (a.mintLimit ?? 1) : 0
-        console.log(`  Minted: ${a.mintedCount}  (${pct}% of cap, ${remaining} remaining)`)
+        console.log(`  Declared cap: ${a.capAmount}  Mint limit: ${a.mintLimit}`)
+        console.log('  Accepted mint count / remaining supply: unverified (requires ordered replay)')
         if (a.etchTime) console.log(`  Mint start: ${new Date((a.etchTime + 600) * 1000).toISOString().slice(0, 19)} (etch block)`)
-        if (remaining <= 0 && a.mintedCount && a.mintedCount > 0) {
-          const last = db.select({ t: s.txs.height }).from(s.txs).where(
-            and(eq(s.txs.assetId, asset.id), eq(s.txs.mintValid, 1))
-          ).orderBy(s.txs.id, 'desc').limit(1).get()
-          if (last) {
-            const lastBlock = db.select({ time: s.blocks.time }).from(s.blocks).where(eq(s.blocks.height, last.t)).get()
-            if (lastBlock) console.log(`  Mint filled: ${new Date(lastBlock.time * 1000).toISOString().slice(0, 19)}`)
-          }
-        }
-        const invalid = db.select({ c: sql<number>`COUNT(*)` }).from(s.txs).where(and(eq(s.txs.assetId, asset.id), eq(s.txs.mintValid, 0))).get()
-        if (invalid?.c) console.log(`  Cap overflows: ${invalid.c}`)
       }
       const vouts = db.select({ txid: s.txs.txid }).from(s.vouts).innerJoin(s.txs, eq(s.vouts.txId, s.txs.id)).where(eq(s.vouts.assetId, asset.id)).limit(5).all()
-      if (vouts.length) console.log(`  Recent UTXOs: ${vouts.length}`)
-      if (vouts.length) console.log(`  Recent UTXOs: ${vouts.length}`)
+      if (vouts.length) console.log(`  Recent candidate outputs (not validated UTXOs): ${vouts.length}`)
     } else { console.log(`Asset ${aid} not found`); const a2 = db.select().from(s.assets).where(sql`asset_id LIKE ${aid + '%'}`).all(); if (a2.length) for (const x of a2) console.log(`  ${x.ticker}: ${x.assetId.slice(0, 20)}…`) }
     break
   }

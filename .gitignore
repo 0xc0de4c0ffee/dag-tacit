@@ -1,8 +1,13 @@
-# Generated output
+# Generated output / local caches
 out/
 dist/
+archive/
 node_modules/
-drizzle/
+caches/
+.cache/
+coverage/
+*.tsbuildinfo
+drizzle/meta/*_snapshot.json
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
@@ -15,3 +20,10 @@ drizzle/
 
 # OS
 .DS_Store
+.wrangler
+.dev.vars
+.opencode
+
+# Helia local stores
+helia-client/.helia-store/
+helia-client/data/

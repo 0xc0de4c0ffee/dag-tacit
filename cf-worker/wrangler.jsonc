@@ -1,0 +1,66 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Deploys to https://api.dag-tacit.workers.dev on the dag-tacit.workers.dev subdomain
+  "account_id": "64aa31083a6e16f27decfdbb539b5c3d",
+  "name": "api",
+  "main": "src/index.ts",
+  "workers_dev": true,
+  "compatibility_date": "2026-12-01",
+  "upload_source_maps": true,
+  "cache": {
+    // Workers Caching honors Cache-Control and Vary: Accept natively on workers.dev + custom domains
+    "enabled": true
+  },
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    // 15-min watchdog (BTC avg block time is 10 min): revives SyncCoordinator DO alarm if needed
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    "BITCOIN_NETWORK": "mainnet",
+    "START_HEIGHT": "948242",
+    "REORG_WINDOW": "6",
+    "MAX_BLOCKS_PER_TICK": "1"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dag-tacit-db",
+      "database_id": "a31f3815-6b44-4e11-81f3-560e4ddd8867",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "CARS",
+      "bucket_name": "dag-tacit-cars"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SYNC_COORDINATOR",
+        "class_name": "SyncCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SyncCoordinator"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "API_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    }
+  ]
+}

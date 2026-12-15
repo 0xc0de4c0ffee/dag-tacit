@@ -1,102 +1,103 @@
 # dag-tacit
 
-DAG-CBOR index builder + SQLite query layer for the [Tacit protocol](https://github.com/z0r0z/tacit) on Bitcoin.
+> **Status: experimental / not finalized.** Research R&D implementation; schema, APIs, opcode coverage, and deployment details may change. Not audited, production-ready, or a consensus authority. Verify against Bitcoin and [`tacit-spec/SPEC.md`](./tacit-spec/SPEC.md) before value-bearing use.
+
+Deterministic IPLD DAG-CBOR (`Block → Tx[]`) and CARv1 archive generator, lazy walker, protocol decoder, and downstream validator for [Tacit](https://github.com/z0r0z/tacit) transactions on Bitcoin.
+
+The indexer archives **every** transaction with an `OP_FALSE OP_IF <push "TACIT">` envelope start in any witness item. Malformed, noncanonical, future-version, unknown, or over-cap carriers are preserved verbatim. Consensus rules, BIP-144 checks, Merkle/PoW verification, and pool preflight live only in the validator layer.
 
 ## Architecture
 
-```
-dag-tacit/
-├── src/                  # Core library (no I/O, no CLI, no DB)
-│   ├── lib/              # Envelope parsing, DAG-CBOR, CAR, RPC, reorg, verify, utils
-│   ├── blocks/           # Block/Tx/VinEntry/VoutEntry IPLD node builders + CAR assembly
-│   └── assets/           # CETCH/T_PETCH payload parsing + asset IPLD node builders
-├── scripts/              # Pipeline scripts
-│   ├── blocks/           # Fetch RPC, DAG-CBOR, CAR assembly, Kubo import
-│   ├── assets/           # Per-block asset DAG-CBOR + CAR + unified index
-│   └── db/               # SQLite schema, import, query, export, migration
-├── ceremony/             # Groth16 ceremony artifacts (mixer + AMM VKs)
-├── tacit-spec/           # git submodule: github.com/z0r0z/tacit
-├── opcodes/              # Per-opcode wire format docs (30 shipped)
-└── dag-tacit.md          # IPLD schema specification
-```
+Three acyclic layers (`common → indexer → validator`), 14 zero-I/O modules under `src/`:
 
-## Pipeline
+| Entry point | Responsibility | Main exports |
+|---|---|---|
+| `dag-tacit/common` | Shared config/types, DAG-CBOR/raw, hex/BTC, BIP-144, envelope-start, Merkle helpers | `txHasTacitEnvelopeStart`, `encodeNode`, `serializeBitcoinTx`, `cidDigestMatches` |
+| `dag-tacit/indexer` | Standalone `Block → Tx[]` node builder, CARv1 serializer/indexer, lazy walker | `DagTacitGenerator`, `DagTacitWalker`, `buildBlockCarFile`, `indexCarOffsets` |
+| `dag-tacit/validator` | Envelope/wire decoding, Bitcoin/CAR evidence verification, acceptance rules, pool preflight | `TacitEnvelopeScanner`, `TacitProtocol`, `TacitValidator`, `decodeTacitOperation` |
+| `dag-tacit` | Curated root barrel | All public helpers |
 
-### Pass 1: Fetch & Filter
-```
-bun run fetch                       # Scan Bitcoin RPC from resume height
-bun run fetch --from N              # Start from height N
-bun run fetch --to M                # Scan up to height M
-bun run fetch --force               # Wipe output dir, re-fetch from genesis
-bun run fetch --car                 # Also build CAR files per block
-bun run fetch --dag                 # Also build DAG-CBOR JSON (debug)
-bun run fetch --debug               # Write debug logs for failed envelopes
-bun run fetch -t 10                 # Concurrency (default: 5)
-```
-Output: `out/tacit-blocks/<day>/dag-tacit-<N>-<height>.json`
+Envelope-start logic is single-sourced in `src/common/codec.ts`; `src/indexer/` never imports `src/validator/`. CARv1 framing uses `@ipld/car`; IPLD uses `@ipld/dag-cbor` and `multiformats`; hashing uses `@noble/hashes` and `@noble/curves`.
 
-### Pass 2: DAG-CBOR + CAR
-```
-bun run dag                         # Build DAG-CBOR nodes from JSON
-bun run car                         # Build CAR files from DAG nodes
-bun run full                        # Pipeline: fetch → dag → car
-```
-Output: `out/car/blocks/<day>/dag-tacit-<cid>-<height>.car`
+## Usage
 
-### Pass 3: SQLite Import
-```
-bun run db:import                   # Import all tacit blocks
-bun run db:import --from N --to M   # Import a range
-bun run db:import --force           # Re-import (drops and recreates)
-```
-Output: `out/sqlite/dag-tacit.sqlite`
+```ts
+import { DagTacitGenerator, DagTacitWalker, indexCarOffsets } from 'dag-tacit/indexer'
+import { TacitProtocol, TacitValidator } from 'dag-tacit/validator'
 
-### Assets
-```
-bun run assets:dag                  # Build per-block asset DAG-CBOR JSON
-bun run assets:car                  # Build per-block asset CAR files
-bun run assets:build                # Build unified asset index
-bun run assets:full                 # Pipeline: dag → car → build
+const built = new DagTacitGenerator().fromBlock(
+  bitcoinBlock, prevBlockCid, tacitBlockIndex,
+  bitcoinBlock.tx?.map(tx => tx.txid),
+)
+if (built) {
+  const walker = DagTacitWalker.fromCar(built.carBytes)
+  const rawTx = walker.reconstructRawTx(walker.getTxAt(undefined, 0))
+  const script = walker.resolvePath('/txs/0/vin/0/witness/1')
+  const offsets = indexCarOffsets(built.carBytes)
+}
+
+const protocol = new TacitProtocol()
+const scan = protocol.scanTx(bitcoinTx)
+const operation = protocol.decode(payloadBytes)
+
+const validator = new TacitValidator()
+const check = validator.verifyBlockCar(built!.carBytes, { verifyPow: true, network: 'mainnet' })
+const { evidence, manifest } = await validator.inspectCar(built!.carBytes)
+const view = validator.inspectPayload(payloadBytes)
 ```
 
-### Queries
+## Mainnet Examples
+
+Block CIDs are deterministic roots of per-block CARv1 archives (`Block → Tx[]`, parent linked to the previous Tacit block):
+
+| Example | Height | Notes | Block CIDv1 |
+|---|---:|---|---|
+| 1st block in Tacit benchmark range | `948242` | Tacit genesis, 2 Tacit txs | `bafyreihjjvxowzl3rquxavmpesughwtrguwvlmje7x7wa74fqfd6jlqcpm` |
+| 100th Bitcoin block in range | `948341` | 2 Tacit txs | `bafyreiclu5lhxv6utpqdtznb6zesb7wiglc3jp4bpm3mjhaqb2juyn3uwe` |
+| 100th Tacit-bearing block | `948506` | Tacit block index 99 | `bafyreigznckh5mlxokbls6fe6nrqpergafmbdvdwwglud7dxtdzhrgmtfm` |
+
+Benchmark over blocks `948242..949241` (1,000 raw mainnet blocks, `bun run verify:raw -- --pow`): **685** Tacit blocks, **258,597** Tacit txs, **259,282** IPLD blocks, **306,040,693** CAR bytes, **0** consistency errors. `serializeBitcoinTx()` and Merkle proofs matched all 258,597 archived txs.
+
+## Networks & CLI
+
+Network RPC/start-height defaults come from [`.env.example`](./.env.example). RPC runs verify `getblockchaininfo`; use `--rpc-url` / `--out` overrides. Mainnet starts at `948242`; public signet at `333593`; shielded pool starts at `969026` on mainnet.
+
+```bash
+bun run fetch --mainnet --car --from 948242 --to 948250  # verbosity-3 capture + CARs
+bun run car:range --mainnet                              # per-block, range, daily CARs
+bun run db:car-import <file.car> && bun run db:car-export # SQLite ↔ CAR roundtrip
+bun run db:import --from 948242 --to 948250              # SQLite UTXO/index import
+bun scripts/spec-catalog.ts --check                      # verify opcode catalog
+bun scripts/build.ts                                     # emit dist/
 ```
-bun run db:utxo stats               # DB summary
-bun run db:utxo tx <txid>           # Tx details + vins/vouts
-bun run db:utxo address <addr>      # Address activity
-bun run db:utxo asset <asset_id>    # Asset details, cap, mint status
-bun run db:export --sql             # SQL dump (for D1/browser)
-bun run db:export --json            # JSON snapshot
-bun run db:car-export               # Export DB → CAR files
-bun run db:car-import <file.car>    # Import CAR → DB
+
+## Verification
+
+```bash
+bun test tests/*.test.ts                 # 371 tests, 22 files
+bun test --coverage tests/*.test.ts      # coverage (82.15% funcs / 84.32% lines)
+bun run check:submodule                  # tacit-spec clean + pinned at gitlink
+bun run typecheck && bun run typecheck:check
+bun scripts/blocks/verify-raw-consistency.ts out/mainnet-1000 --pow
+(cd cf-worker && bun run typecheck && bun test tests/worker.test.ts)
+(cd helia-client && bun run typecheck && bun test tests/helia-client.test.ts)
 ```
 
-## Ceremony Artifacts
+See [`docs/tasks.md`](./docs/tasks.md) for coverage edges and remaining tasks.
 
-Groth16 verification keys for protocol circuits are in `ceremony/`:
+## Docs
 
-| Circuit | VK file | IPFS CID |
-|---------|---------|----------|
-| Mixer (T_WITHDRAW) | `ceremony/mixer/verification_key.json` | `bafybeidq2ahzte4sfiqjsmhqta62ufenpppzpch5ppry55tzxzlvltxy2u` |
-| AMM (T_LP_ADD/REMOVE, T_SWAP_BATCH) | `ceremony/amm/amm_verification_key.json` | `bafkreibjpe4xfqtq2ziki4uupydnkeiakqi76m674xtdhmxnfbrn4iomp4` |
+[Indexer schema](./docs/indexer.md) · [Protocol decoders](./docs/protocol.md) · [Opcodes](./docs/opcodes.md) · [Validator](./docs/validator.md) · [Tasks](./docs/tasks.md) · [CF Worker](./cf-worker/README.md) · [Helia client](./helia-client/README.md) · [Upstream spec](./tacit-spec/SPEC.md)
 
-## Cryptographic Validation
+## Repository Layout
 
-All 30 shipped opcodes are validated in `src/lib/verify.ts`:
-
-- **Commitment**: secp256k1 point validity (CETCH, CXFER, T_MINT, T_BURN, T_AXFER, T_PMINT, T_DCLAIM, T_AXFER_VAR)
-- **Blinding**: non-zero check (T_PMINT, T_DCLAIM)
-- **BIP-340 Schnorr**: issuer sig (T_MINT), kernel sig (CXFER, T_AXFER, T_BURN)
-- **Groth16**: structural proof check (T_WITHDRAW via ceremony VK)
-- **Cap**: divisibility (T_PETCH), burn amount (T_BURN)
-
-Results propagate to the `Tx.valid` field in DAG-CBOR nodes.
-
-## Key Design Decisions
-
-- **src/ is pure** — no I/O, no CLI, no DB. All concrete pipelines in scripts/.
-- **Fetch stores all envelope-valid txs** — unknown opcodes kept for future protocol upgrades. Opcode validation is parallel debug channel.
-- **Asset IDs** — `SHA256(reveal_txid_LE || vout_LE(4))` per TACIT-SPEC §4. CETCH and T_PETCH both use vout = 0.
-- **Idempotent import** — re-running without `--force` skips already-imported blocks via height Set checkpoint.
-- **Reorg-safe** — fetch checks `last_hash` before scanning. Reorg resets index and removes affected files.
-- **CAR determinism** — same block data produces identical CIDs.
+```text
+src/            14 zero-I/O modules (common, indexer, validator)
+scripts/        block/db pipelines, verification, build, spec catalog, testnet helpers
+cf-worker/      Cloudflare Worker API: R2 CARs, D1 index, DO sync, explorer UI
+helia-client/   Offline-first Helia persistence/parity adapter
+drizzle/        Current SQLite CLI migration (0000_init.sql)
+docs/           Schema, protocol, opcodes, validator, task/coverage docs
+tests/          22 Bun test files; cached verbosity-2 fixtures + strict mainnet fixture
+tacit-spec/     Git submodule (pinned; keep clean)
+```

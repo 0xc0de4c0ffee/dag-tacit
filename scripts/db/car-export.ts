@@ -1,112 +1,96 @@
 #!/usr/bin/env bun
-import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs'
-import { resolve, dirname } from 'path'
-import { fileURLToPath } from 'url'
-import { openDb } from './client.ts'
-import * as s from './schema.ts'
-import { eq, sql } from 'drizzle-orm'
-import { processBlock } from '../../src/blocks/blocks-nodes.ts'
-import { buildBlockCarFile } from '../../src/blocks/blocks-car.ts'
-import { CID } from 'multiformats/cid'
-import { utcDay } from '../../src/lib/utils.ts'
-import type { BitcoinBlock } from '../../src/types.ts'
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Database } from 'bun:sqlite'
+import { loadArchivedBlock } from './archive.ts'
+import { encodeArchiveCar } from '../../src/validator/index.ts'
+import { utcDay } from '../utils.ts'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const ROOT = resolve(__dirname, '../..')
+/** Existing exports must match the DB's canonical serialization, including entry order. */
+export function assertCanonicalCar(existing: Uint8Array, canonical: Uint8Array, path: string): void {
+  if (existing.length !== canonical.length || !existing.every((byte, index) => byte === canonical[index])) {
+    throw new Error(`Existing CAR differs from canonical DB export: ${path}`)
+  }
+}
 
-const argv = process.argv.slice(2)
-const fromFlag = argv.includes('--from') ? parseInt(argv[argv.indexOf('--from') + 1]) : 0
-const toFlag = argv.includes('--to') ? parseInt(argv[argv.indexOf('--to') + 1]) : 0
-const force = argv.includes('--force')
-const outDir = (() => {
-  const i = argv.indexOf('--out-dir')
-  return i >= 0 ? resolve(argv[i + 1]) : resolve(ROOT, 'out', 'sqlite')
-})()
-const DB_PATH = resolve(outDir, 'dag-tacit.sqlite')
-const BLOCKS_DIR = resolve(ROOT, 'out', 'tacit-blocks')
-const CAR_DIR = resolve(outDir, 'car', 'blocks')
+/** Materialize the entire export against one SQLite read snapshot before writing files. */
+export function selectSnapshot<T>(
+  db: Database,
+  from: number | undefined,
+  to: number | undefined,
+  load: (height: number) => T,
+): T[] {
+  db.exec('BEGIN')
+  try {
+    const selected = db.query('SELECT height FROM blocks WHERE height >= ? AND height <= ? ORDER BY height')
+      .all(from ?? 0, to ?? Number.MAX_SAFE_INTEGER) as { height: number }[]
+    const result = selected.map(({ height }) => load(height))
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
 
-if (argv.includes('--help') || argv.includes('-h')) {
-  console.log(`Usage: bun run db:car-export [options]
-
-Export indexed blocks from DB to CAR files.
-
-Options:
-  --from <height>    Starting BTC block height
-  --to <height>      Ending BTC block height
-  --out-dir <path>   Output directory (default: out/)
-  --force            Overwrite existing CAR files
-  --help, -h         Show this help`)
+if (import.meta.main) {
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const args = process.argv.slice(2)
+if (args.includes('--help') || args.includes('-h')) {
+  console.log('Usage: bun run db:car-export [--from <height>] [--to <height>] [--out-dir <directory>]\nExports only complete CID-verified archival DB rows to single-Block-root CARs. No raw JSON needed.')
   process.exit(0)
 }
-
-if (!existsSync(DB_PATH)) { console.error('Run "bun run db:import" first'); process.exit(1) }
-if (!existsSync(BLOCKS_DIR)) { console.error('Raw tacit-block JSON not found at', BLOCKS_DIR); process.exit(1) }
-
-const db = openDb(DB_PATH)
-
-// Get blocks from DB
-const allBlocks = db.select().from(s.blocks)
-  .orderBy(s.blocks.height).all() as any[]
-
-let filtered = allBlocks
-if (fromFlag) filtered = filtered.filter((b: any) => b.height >= fromFlag)
-if (toFlag) filtered = filtered.filter((b: any) => b.height <= toFlag)
-if (!filtered.length) { console.log('No blocks match range'); process.exit(0) }
-
-console.log(`Exporting ${filtered.length} blocks to CAR`)
-const logEvery = Math.max(1, Math.floor(filtered.length / 20))
-let built = 0, skipped = 0
-let prevBlockCid: CID | null = null
-const t0 = Date.now()
-
-for (const block of filtered) {
-  if ((built + skipped) % logEvery === 0) console.log(`  #${block.height} (${built + skipped}/${filtered.length})`)
-  const day = utcDay(block.time)
-  const carSubdir = resolve(CAR_DIR, day)
-  mkdirSync(carSubdir, { recursive: true })
-
-  // Find the raw tacit-block JSON
-  const idxFile = resolve(BLOCKS_DIR, 'index.json')
-  const idx = JSON.parse(readFileSync(idxFile, 'utf8')) as { blocks: { height: number; file: string; tacit_count: number }[] }
-  const entry = idx.blocks.find((b: any) => b.height === block.height)
-  if (!entry || entry.tacit_count === 0) {
-    skipped++
-    continue
-  }
-
-  const rawPath = resolve(BLOCKS_DIR, entry.file)
-  if (!existsSync(rawPath)) { skipped++; continue }
-  const raw = JSON.parse(readFileSync(rawPath, 'utf8'))
-
-  // Normalize: fetch.ts uses { txs, tx_count } but processBlock expects { tx, nTx }
-  const bitcoinBlock: BitcoinBlock = {
-    height: raw.height,
-    hash: raw.hash,
-    previousblockhash: raw.previousblockhash || null,
-    time: raw.time,
-    nTx: raw.tx_count,
-    tx: raw.txs,
-  }
-
-  // Get tacit block index counter
-  const tacitBlock = db.select({ c: sql<number>`COUNT(*)` })
-    .from(s.blocks)
-    .where(sql`${s.blocks.height} <= ${block.height}`)
-    .get() as any
-
-  const processed = processBlock(bitcoinBlock, (tacitBlock?.c || 1) - 1, prevBlockCid)
-  if (!processed) { skipped++; continue }
-
-  const carBytes = buildBlockCarFile(processed)
-  const carFile = resolve(carSubdir, `dag-tacit-${processed.blockCid.toString().slice(0, 8)}-${block.height}.car`)
-
-  if (!force && existsSync(carFile)) { skipped++; continue }
-
-  writeFileSync(carFile, carBytes)
-  prevBlockCid = processed.blockCid
-  built++
+if (args.includes('--force')) throw new Error('--force is not supported: existing archival CARs are never overwritten')
+for (const arg of args) {
+  if (arg.startsWith('-') && !['--from', '--to', '--out-dir'].includes(arg)) throw new Error(`Unknown option: ${arg}`)
 }
-
-const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
-console.log(`Done: ${built} CARs, ${skipped} skipped in ${elapsed}s → ${CAR_DIR}`)
+const allowedValues = new Set<number>()
+for (const [index, arg] of args.entries()) {
+  if (!['--from', '--to', '--out-dir'].includes(arg)) continue
+  if (args[index + 1] && !args[index + 1].startsWith('-')) allowedValues.add(index + 1)
+}
+if (args.some((arg, index) => !arg.startsWith('-') && !allowedValues.has(index))) {
+  throw new Error('Unexpected positional argument')
+}
+function flag(name: string): string | undefined {
+  const i = args.indexOf(name)
+  if (i < 0) return undefined
+  if (args.lastIndexOf(name) !== i) throw new Error(`Duplicate ${name}`)
+  if (!args[i + 1] || args[i + 1].startsWith('-')) throw new Error(`${name} requires a value`)
+  return args[i + 1]
+}
+function height(name: string): number | undefined {
+  const value = flag(name)
+  if (value === undefined) return undefined
+  if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(`Invalid ${name}`)
+  return Number(value)
+}
+const from = height('--from')
+const to = height('--to')
+if (from !== undefined && to !== undefined && from > to) throw new Error('--from must not exceed --to')
+const outDir = resolve(flag('--out-dir') ?? resolve(root, 'out/sqlite'))
+const dbPath = resolve(outDir, 'dag-tacit.sqlite')
+if (!existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`)
+const db = new Database(dbPath, { readonly: true })
+try {
+  const selected = selectSnapshot(db, from, to, (blockHeight) => {
+    const archived = loadArchivedBlock(db, blockHeight)
+    return { blockHeight, bytes: encodeArchiveCar(archived), day: utcDay(archived.node.time), cid: archived.cid }
+  })
+  let count = 0
+  for (const { blockHeight, bytes, day, cid } of selected) {
+    const path = resolve(outDir, 'car/blocks', day, `dag-tacit-${cid}-${blockHeight}.car`)
+    if (existsSync(path)) {
+      assertCanonicalCar(readFileSync(path), bytes, path)
+      continue
+    }
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, bytes, { flag: 'wx' })
+    count++
+  }
+  console.log(`Exported ${count} archival Block CARs from SQLite`)
+} finally {
+  db.close()
+}
+}

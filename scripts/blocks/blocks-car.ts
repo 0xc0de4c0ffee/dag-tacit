@@ -4,17 +4,15 @@ import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { CID } from 'multiformats/cid'
 import * as dagCbor from '@ipld/dag-cbor'
-import { buildBlockCarFile, buildCarFile } from '../../src/blocks/blocks-car.ts'
-import { utcDay } from '../../src/lib/utils.ts'
-import { flagValue } from '../utils.ts'
-import type { ProcessedBlock } from '../../src/types.ts'
+import { buildBlockCarFile, buildCarFile } from '../../src/indexer/car.ts'
+import { flagValue, loadDotEnv, NETWORK_CLI_HELP, parseNetworkCli, utcDay } from '../utils.ts'
+import type { ProcessedBlock } from '../../src/common/index.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 const ROOT = resolve(__dirname, '../..')
-const DAG_DIR = resolve(ROOT, 'out', 'dag-nodes')
-const OUT_DIR = resolve(ROOT, 'out', 'car')
-const OUT_REL = 'out/car'
+
+loadDotEnv(ROOT)
 
 const argv = process.argv.slice(2)
 const force = argv.includes('--force')
@@ -32,11 +30,20 @@ Options:
   --to <height>      Ending BTC block height (default: all)
   --force            Rebuild and overwrite existing CAR files
   --blocks-only      Only create per-block CARs (skip range and daily)
-  --help, -h         Show this help`)
+  --help, -h         Show this help
+
+${NETWORK_CLI_HELP}`)
   process.exit(0)
 }
 
-const positional = argv.filter((a, i) => !a.startsWith('-') && !['-t', '--thread', '--threads'].includes(argv[i - 1]))
+const cli = parseNetworkCli(argv, ROOT)
+const DATA_ROOT = cli.dataRoot
+const DAG_DIR = resolve(DATA_ROOT, 'dag-nodes')
+const OUT_DIR = resolve(DATA_ROOT, 'car')
+const OUT_REL = OUT_DIR
+
+const VALUE_FLAGS = ['-t', '--thread', '--threads', '--from', '--to', '--out', '--rpc-url', '--network']
+const positional = argv.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.includes(argv[i - 1]))
 const fromFlag = flagValue(argv, '--from')
 const toFlag = flagValue(argv, '--to')
 const numeric = positional.filter(a => /^\d+$/.test(a))
@@ -57,10 +64,14 @@ console.log(`[init] out=${OUT_REL} force=${force} blocksOnly=${blocksOnly}`)
 const t0 = Date.now()
 
 interface DagIndex {
+  network?: string
   blocks: { height: number; tacit_block: number; time: number; file: string; hash: string }[]
 }
 
 const dagIndex: DagIndex = JSON.parse(readFileSync(resolve(DAG_DIR, 'index.json'), 'utf8'))
+if (dagIndex.network !== undefined && dagIndex.network !== cli.network ||
+    dagIndex.network === undefined && cli.network !== 'mainnet')
+  throw new Error('DAG index network mismatch for CAR build')
 const sortedBlocks = [...dagIndex.blocks]
   .filter(b => (start === null || b.height >= start) && (end === null || b.height <= end))
   .sort((a, b) => a.tacit_block - b.tacit_block)
@@ -122,7 +133,7 @@ function writeCarFile(file: string, blocks: typeof sortedBlocks, mode: 'block' |
       blockCid: CID.parse(nodeData.block.cid),
       blockBytes: cids.get('block')!.bytes,
       tacitTxCount: nodeData.tacit_tx_count ?? 0,
-      cids
+      cids,
     } as ProcessedBlock
   })
 

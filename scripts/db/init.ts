@@ -6,5 +6,5 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 
 // Run drizzle-kit migrations
 const { spawnSync } = await import('child_process')
-const r = spawnSync('bun', [resolve(__dirname, 'migrate.ts')], { cwd: resolve(__dirname, '../..'), stdio: 'inherit' })
+const r = spawnSync(process.execPath, [resolve(__dirname, 'migrate.ts')], { cwd: resolve(__dirname, '../..'), stdio: 'inherit' })
 if (r.status !== 0) process.exit(r.status ?? 1)

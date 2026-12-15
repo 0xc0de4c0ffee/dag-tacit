@@ -40,10 +40,12 @@ Default: --sql`)
   // Fetch all rows using raw SQL to avoid type issues
   const fetchTable = (table: string) => db.all(sql`SELECT * FROM ${sql.identifier(table)} ORDER BY rowid`)
 
-  const tables = ['blocks', 'txs', 'vins', 'vouts', 'assets'] as const
+  const tables = ['blocks', 'txs', 'vins', 'vouts', 'assets', 'vin_witness_items', 'carrier_envelopes'] as const
   const data: Record<string, any[]> = {}
   for (const t of tables) {
-    try { data[t] = fetchTable(t) } catch (e) { console.error(`  ⚠ failed to fetch table ${t}:`, e); data[t] = [] }
+    // Never emit a seemingly successful dump that silently omits archival
+    // witness records or tables from an unmigrated database.
+    data[t] = fetchTable(t)
   }
 
   if (fmtJson) {
@@ -64,9 +66,9 @@ Default: --sql`)
 
     for (const t of tables) {
       const rows = data[t]
+      sql += `DELETE FROM "${t}";\n`
       if (!rows.length) continue
       const cols = Object.keys(rows[0])
-      sql += `DELETE FROM ${t};\n`
       for (const row of rows) {
         const vals = cols.map(c => {
           const v = (row as any)[c]
@@ -75,7 +77,7 @@ Default: --sql`)
           if (typeof v === 'number') return String(v)
           return `'${String(v).replace(/'/g, "''")}'`
         })
-        sql += `INSERT INTO ${t}(${cols.join(',')}) VALUES(${vals.join(',')});\n`
+        sql += `INSERT INTO "${t}"(${cols.map(c => `"${c.replace(/"/g, '""')}"`).join(',')}) VALUES(${vals.join(',')});\n`
       }
       sql += '\n'
     }

@@ -4,19 +4,39 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./common": {
+      "types": "./dist/common/index.d.ts",
+      "import": "./dist/common/index.js"
+    },
+    "./indexer": {
+      "types": "./dist/indexer/index.d.ts",
+      "import": "./dist/indexer/index.js"
+    },
+    "./validator": {
+      "types": "./dist/validator/index.d.ts",
+      "import": "./dist/validator/index.js"
+    }
+  },
   "scripts": {
     "fetch": "bun scripts/blocks/blocks-fetch.ts",
+    "capture:full": "bun scripts/blocks/blocks-full-capture.ts",
+    "verify:capture": "bun scripts/blocks/verify-capture.ts",
+    "verify:raw": "bun scripts/blocks/verify-raw-consistency.ts",
+    "testnet:etch": "bun scripts/testnet/produce-etch.mjs",
+    "testnet:dataset": "bun scripts/testnet/produce-dataset.mjs",
     "dag": "bun scripts/blocks/blocks-dag.ts",
     "car": "bun scripts/blocks/blocks-car.ts --blocks-only",
     "car:range": "bun scripts/blocks/blocks-car.ts",
     "import": "bun scripts/blocks/blocks-import.ts",
-    "assets": "bun scripts/assets/assets-full.ts",
-    "assets:dag": "bun scripts/assets/assets-dag.ts",
-    "assets:car": "bun scripts/assets/assets-car.ts",
-    "assets:build": "bun scripts/assets/assets-build.ts",
     "full": "bun scripts/blocks/blocks-full.ts",
     "db:init": "bun scripts/db/init.ts",
     "db:import": "bun scripts/db/import.ts",
+    "db:reconcile": "bun scripts/db/reconcile.ts",
     "db:utxo": "bun scripts/db/query.ts",
     "db:export": "bun scripts/db/export.ts",
     "db:migrate": "bun scripts/db/migrate.ts",
@@ -24,9 +44,12 @@
     "db:car-import": "bun scripts/db/car-import.ts",
     "db:studio": "drizzle-kit studio",
     "build": "bun scripts/build.ts",
+    "spec:catalog": "bun scripts/spec-catalog.ts",
     "test": "bun test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "bun run build"
+    "prepublishOnly": "bun run build",
+    "typecheck:check": "tsc -p tsconfig.check.json --noEmit",
+    "check:submodule": "bun scripts/check-submodule.ts"
   },
   "dependencies": {
     "@ipld/car": "^5.3.0",

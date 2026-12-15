@@ -4,48 +4,57 @@ declare module 'bun:test' {
   export namespace test {
     export function skipIf(condition: boolean): (label: string, fn: () => void | Promise<void>) => void
   }
-  export const expect: <T>(value: T) => {
+  interface Matchers {
     toBe(expected: unknown): void
     toBeNull(): void
-    toBeInstanceOf(constructor: unknown): void
-    toBeGreaterThan(n: number): void
-    toBeGreaterThanOrEqual(n: number): void
-    toEqual(expected: unknown): void
-    toHaveLength(n: number): void
-    toContain(expected: string): void
-    toThrow(expected?: string): void
     toBeDefined(): void
     toBeUndefined(): void
     toBeTruthy(): void
-    not: {
-      toBeNull(): void
-      toBe(expected: unknown): void
-    }
+    toBeInstanceOf(constructor: unknown): void
+    toBeGreaterThan(n: number): void
+    toBeGreaterThanOrEqual(n: number): void
+    toBeLessThan(n: number): void
+    toBeLessThanOrEqual(n: number): void
+    toBeCloseTo(expected: number, digits?: number): void
+    toEqual(expected: unknown): void
+    toContain(expected: unknown): void
+    toMatch(expected: string | RegExp): void
+    toMatchObject(expected: unknown): void
+    toEndWith(expected: string): void
+    toHaveLength(n: number): void
+    toThrow(expected?: string | RegExp | ErrorConstructor): void
+    readonly not: Matchers
+    readonly resolves: Matchers
+    readonly rejects: Matchers
   }
+  export const expect: <T>(value: T) => Matchers
 }
 
-declare module 'node:fs' {
-  export function mkdirSync(path: string, options?: { recursive?: boolean }): void
-  export function writeFileSync(path: string, data: string | Uint8Array): void
-  export function existsSync(path: string): boolean
-  export function readFileSync(path: string, encoding?: string): string | Uint8Array
-}
-
-declare module 'node:path' {
-  export function join(...paths: string[]): string
-  export function resolve(...paths: string[]): string
-  export function dirname(path: string): string
-  export function basename(path: string): string
-}
-
-declare module 'node:os' {
-  export function tmpdir(): string
+declare module 'bun:sqlite' {
+  export interface Statement {
+    run(...params: unknown[]): { lastInsertRowid: number | bigint; changes: number }
+    get(...params: unknown[]): unknown
+    all(...params: unknown[]): unknown[]
+  }
+  export class Database {
+    constructor(path?: string, options?: { readonly?: boolean; create?: boolean })
+    run(sql: string, ...params: unknown[]): { lastInsertRowid: number | bigint; changes: number }
+    prepare(sql: string): Statement
+    query(sql: string): Statement
+    exec(sql: string): void
+    close(): void
+  }
 }
 
 declare const Bun: {
   file(path: string): { arrayBuffer(): Promise<ArrayBuffer>; size: number; text(): Promise<string> }
+  spawnSync(
+    cmd: string[],
+    options?: { cwd?: string; env?: Record<string, string | undefined>; stdio?: 'pipe' | 'inherit' | 'ignore' },
+  ): { exitCode: number; stdout: Buffer; stderr: Buffer }
 }
 
-declare interface FormData {
-  append(name: string, value: unknown, filename?: string): void
+interface ImportMeta {
+  readonly dir: string
+  readonly main: boolean
 }

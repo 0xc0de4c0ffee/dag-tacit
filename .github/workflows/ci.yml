@@ -20,6 +20,58 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - run: bun run check:submodule
+
+      - run: bun run typecheck
+
+      - run: bun run typecheck:check
+
+      - run: bun scripts/spec-catalog.ts --check
+
       - run: bun test tests/*.test.ts
 
       - run: bun run build
+
+  cf-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install --frozen-lockfile
+
+      - run: bun install --frozen-lockfile
+        working-directory: cf-worker
+
+      - run: bun run typecheck
+        working-directory: cf-worker
+
+      - run: bun test tests/worker.test.ts
+        working-directory: cf-worker
+
+  helia-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install --frozen-lockfile
+
+      - run: bun install --frozen-lockfile
+        working-directory: helia-client
+
+      - run: bun run typecheck
+        working-directory: helia-client
+
+      - run: bun test tests/helia-client.test.ts
+        working-directory: helia-client

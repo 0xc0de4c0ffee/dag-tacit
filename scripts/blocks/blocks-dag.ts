@@ -4,24 +4,20 @@ import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { CID } from 'multiformats/cid'
 import * as dagCbor from '@ipld/dag-cbor'
-import { processBlock } from '../../src/blocks/blocks-nodes.ts'
-import { bytesToHex } from '../../src/lib/dag-cbor.ts'
-import { jsonNode, utcDay } from '../../src/lib/utils.ts'
-import { flagValue } from '../utils.ts'
-import type { ProcessedBlock, BitcoinBlock } from '../../src/types.ts'
+import { bytesToHex, nodeWithValue, processBlock } from '../../src/indexer/index.ts'
+import { validateStrictSourceBlock } from '../../src/validator/bitcoin.ts'
+import { flagValue, jsonNode, loadDotEnv, NETWORK_CLI_HELP, parseNetworkCli, utcDay } from '../utils.ts'
+import type { ProcessedBlock, BitcoinBlock } from '../../src/common/index.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '../..')
-const RAW_DIR = resolve(ROOT, 'out', 'tacit-blocks')
-const DAG_DIR = resolve(ROOT, 'out', 'dag-nodes')
-const DEBUG_DIR = resolve(ROOT, 'out', 'debug')
-const DAG_REL = 'out/dag-nodes'
-const DEBUG_REL = 'out/debug'
-mkdirSync(DAG_DIR, { recursive: true })
-mkdirSync(DEBUG_DIR, { recursive: true })
+
+loadDotEnv(ROOT)
 
 const argv = process.argv.slice(2)
 const force = argv.includes('--force')
+const strictSource = argv.includes('--strict-source')
+const noDebug = argv.includes('--no-debug')
 
 
 if (argv.includes('--help') || argv.includes('-h')) {
@@ -35,11 +31,30 @@ Options:
   --from <height>    Starting BTC block height (default: all)
   --to <height>      Ending BTC block height (default: all)
   --force            Rebuild and overwrite existing DAG nodes
-  --help, -h         Show this help`)
+  --strict-source    Require complete new-source transaction metadata (permissive replay is default)
+  --no-debug         Leave existing out/debug files untouched
+  --help, -h         Show this help
+
+${NETWORK_CLI_HELP}`)
   process.exit(0)
 }
+if (strictSource && !force) {
+  console.error('--strict-source requires --force so already-built DAG files are not silently skipped')
+  process.exit(1)
+}
 
-const positional = argv.filter((a, i) => !a.startsWith('-') && !['-t', '--thread', '--threads'].includes(argv[i - 1]))
+const cli = parseNetworkCli(argv, ROOT)
+const DATA_ROOT = cli.dataRoot
+const RAW_DIR = resolve(DATA_ROOT, 'tacit-blocks')
+const DAG_DIR = resolve(DATA_ROOT, 'dag-nodes')
+const DEBUG_DIR = resolve(DATA_ROOT, 'debug')
+const DAG_REL = DAG_DIR
+const DEBUG_REL = DEBUG_DIR
+mkdirSync(DAG_DIR, { recursive: true })
+mkdirSync(DEBUG_DIR, { recursive: true })
+
+const VALUE_FLAGS = ['-t', '--thread', '--threads', '--from', '--to', '--out', '--rpc-url', '--network']
+const positional = argv.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.includes(argv[i - 1]))
 const fromFlag = flagValue(argv, '--from')
 const toFlag = flagValue(argv, '--to')
 const start = fromFlag ? parseInt(fromFlag) : (positional[0] ? parseInt(positional[0]) : null)
@@ -61,11 +76,15 @@ console.log(`[init] out=${DAG_REL} force=${force}`)
 const t0 = Date.now()
 
 interface RawBlockIndex {
+  network?: string
   blocks: { height: number; hash: string; time: number; file: string }[]
   range?: [number, number]
 }
 
 const rawIndex: RawBlockIndex = JSON.parse(readFileSync(resolve(RAW_DIR, 'index.json'), 'utf8'))
+if (rawIndex.network !== undefined && rawIndex.network !== cli.network ||
+    rawIndex.network === undefined && cli.network !== 'mainnet')
+  throw new Error('Raw capture network does not match DAG network')
 const sortedBlocks = [...rawIndex.blocks]
   .filter(b => (start === null || b.height >= start) && (end === null || b.height <= end))
   .sort((a, b) => a.height - b.height)
@@ -81,6 +100,7 @@ interface DagIndexBlock {
 }
 
 interface DagIndex {
+  network?: string
   version: number
   blocks: DagIndexBlock[]
   range?: [number, number]
@@ -92,6 +112,7 @@ interface DagIndex {
 let tacitBlockIndex = 0
 let prevBlockCid: CID | null = null
 const dagIndex: DagIndex = {
+  network: cli.network,
   version: 1,
   blocks: [],
   range: rawIndex.range,
@@ -103,6 +124,9 @@ const existingByHeight = new Map<number, DagIndexBlock>()
 
 if (!force && existsSync(resolve(DAG_DIR, 'index.json'))) {
   const existing: DagIndex = JSON.parse(readFileSync(resolve(DAG_DIR, 'index.json'), 'utf8'))
+  if (existing.network !== undefined && existing.network !== cli.network ||
+      existing.network === undefined && cli.network !== 'mainnet')
+    throw new Error('Existing DAG index network mismatch')
   for (const b of existing.blocks) existingByHeight.set(b.height, b)
   dagIndex.blocks = existing.blocks.filter(b => !sortedBlocks.some(x => x.height === b.height))
   dagIndex.total_blocks = dagIndex.blocks.length
@@ -148,7 +172,12 @@ for (const blockInfo of sortedBlocks) {
     ;(block as { nTx: number }).nTx = block.tx_count ?? block.txs.length
   }
 
-  const result = processBlock(block as BitcoinBlock, tacitBlockIndex, prevBlockCid)
+  const sourceBlock = block as BitcoinBlock
+  if (strictSource) validateStrictSourceBlock(sourceBlock)
+
+  const result = processBlock(sourceBlock, tacitBlockIndex, prevBlockCid)
+  if (strictSource && result && !(nodeWithValue(result.cids.get('block'), 'block node').node as { header?: unknown }).header)
+    throw new Error('Missing complete Bitcoin header tuple in strict source')
 
   if (!result) {
     console.warn(`Block #${blockInfo.height} has no valid Tacit transactions`)
@@ -171,8 +200,6 @@ for (const blockInfo of sortedBlocks) {
   interface TxRef {
     txid: string
     cid: string
-    vinCid?: string
-    voutCid?: string
   }
 
   const nodes: NodeEntry[] = []
@@ -182,8 +209,10 @@ for (const blockInfo of sortedBlocks) {
       key,
       cid: entry.cid.toString(),
       bytes_hex: bytesToHex(entry.bytes),
-      role: key === 'block' ? 'block' : key === 'txs' ? 'txs' : key.startsWith('tx-') ? 'tx' : key.startsWith('vin-') ? 'vin' : key.startsWith('vout-') ? 'vout' : 'unknown',
-      txid: key.includes('-') ? key.slice(key.indexOf('-') + 1) : null,
+      role: key === 'block' ? 'block' : key.startsWith('tx-') ? 'tx' : key.startsWith('witness-') ? 'witness-raw' : 'unknown',
+      txid: key.startsWith('tx-') ? key.slice(3)
+        : key.startsWith('witness-') ? key.slice('witness-'.length).split('-')[0] ?? null
+          : null,
       node: 'node' in entry ? jsonNode(entry.node) : null
     })
     if (key === 'block') {
@@ -202,10 +231,6 @@ for (const blockInfo of sortedBlocks) {
       bytes_hex: bytesToHex(cids.get('block')!.bytes),
       node: blockNode
     },
-    txs: {
-      cid: cids.get('txs')!.cid.toString(),
-      bytes_hex: bytesToHex(cids.get('txs')!.bytes)
-    },
     nodes,
     transactions: [] as TxRef[]
   }
@@ -215,8 +240,6 @@ for (const blockInfo of sortedBlocks) {
       nodeData.transactions.push({
         txid: key.slice(3),
         cid: cid.toString(),
-        vinCid: cids.get(`vin-${key.slice(3)}`)?.cid.toString(),
-        voutCid: cids.get(`vout-${key.slice(3)}`)?.cid.toString()
       })
     }
   }
@@ -226,6 +249,9 @@ for (const blockInfo of sortedBlocks) {
   // Write debug metadata for txs that passed magic but failed deeper validation
   const debugTxs = block.debug_txs ?? []
   if (debugTxs.length > 0) {
+    dagIndex.total_debug += debugTxs.length
+  }
+  if (!noDebug && debugTxs.length > 0) {
     const debugFile = resolve(DEBUG_DIR, `${blockInfo.height}-debug.json`)
     writeFileSync(debugFile, JSON.stringify({
       hash: blockInfo.hash,
@@ -237,7 +263,6 @@ for (const blockInfo of sortedBlocks) {
     ).join('\n') + '\n'
     const existingLog = existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''
     writeFileSync(logPath, existingLog + logLines)
-    dagIndex.total_debug += debugTxs.length
   }
 
   dagIndex.blocks.push({
@@ -255,6 +280,8 @@ for (const blockInfo of sortedBlocks) {
 
   prevBlockCid = blockCid
   tacitBlockIndex++
+  // Preserve a usable checkpoint if a long build is interrupted.
+  writeFileSync(resolve(DAG_DIR, 'index.json'), JSON.stringify(dagIndex, null, 2) + '\n')
 
   const totalTxs = (block as { nTx: number }).nTx
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
