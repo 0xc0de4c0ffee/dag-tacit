@@ -50,13 +50,14 @@ const view = validator.inspectPayload(payloadBytes)
 
 Block CIDs are deterministic roots of per-block CARv1 archives (`Block → Tx[]`, parent linked to the previous Tacit block):
 
-| Example | Height | Notes | Block CIDv1 |
-|---|---:|---|---|
-| 1st block in Tacit benchmark range | `948242` | Tacit genesis, 2 Tacit txs | `bafyreihjjvxowzl3rquxavmpesughwtrguwvlmje7x7wa74fqfd6jlqcpm` |
-| 100th Bitcoin block in range | `948341` | 2 Tacit txs | `bafyreiclu5lhxv6utpqdtznb6zesb7wiglc3jp4bpm3mjhaqb2juyn3uwe` |
-| 100th Tacit-bearing block | `948506` | Tacit block index 99 | `bafyreigznckh5mlxokbls6fe6nrqpergafmbdvdwwglud7dxtdzhrgmtfm` |
+Chained from Tacit genesis (`948242`, parent-linked per-block CARv1 roots):
 
-Benchmark over blocks `948242..949241` (1,000 raw mainnet blocks, `bun run verify:raw -- --pow`): **685** Tacit blocks, **258,597** Tacit txs, **259,282** IPLD blocks, **306,040,693** CAR bytes, **0** consistency errors. `serializeBitcoinTx()` and Merkle proofs matched all 258,597 archived txs.
+| Block | Height | Notes | Block CIDv1 |
+|---|---:|---|---|
+| 1st in benchmark range | `948242` | Tacit genesis, 2 Tacit txs | `bafyreihjjvxowzl3rquxavmpesughwtrguwvlmje7x7wa74fqfd6jlqcpm` |
+| 100th in benchmark range | `948341` | 2 Tacit txs | `bafyreiclu5lhxv6utpqdtznb6zesb7wiglc3jp4bpm3mjhaqb2juyn3uwe` |
+
+Benchmark over blocks `948242..949241` (1,000 raw mainnet blocks, `bun run verify:raw -- --pow`): **685** Tacit blocks, **258,597** Tacit txs, **259,282** IPLD blocks, **306,040,693** CAR bytes (**291.86 MiB**), **0** consistency errors. `serializeBitcoinTx()` and Merkle proofs matched all 258,597 archived txs.
 
 ## Networks & CLI
 
@@ -75,7 +76,7 @@ bun scripts/build.ts                                     # emit dist/
 
 ```bash
 bun test tests/*.test.ts                 # 371 tests, 22 files
-bun test --coverage tests/*.test.ts      # coverage (82.15% funcs / 84.32% lines)
+bun test --coverage tests/*.test.ts      # coverage report (includes imported upstream spec JS)
 bun run check:submodule                  # tacit-spec clean + pinned at gitlink
 bun run typecheck && bun run typecheck:check
 bun scripts/blocks/verify-raw-consistency.ts out/mainnet-1000 --pow

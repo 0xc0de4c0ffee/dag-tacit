@@ -42,13 +42,13 @@
 
 - Unified SQLite CLI schema to one `0000_init.sql`: no duplicate `witness_0/1/2` or `source_value/source_script`; witness stacks in `vin_witness_items`; `cap_amount`/`mint_limit` lossless `TEXT`; `value/prevout` prevout evidence.
 - `tsconfig.check.json` typechecks `tests/` + `scripts/` in CI; `nodeWithValue()` narrows `CidMap`.
-- CAR byte-range indexing tested against `@ipld/car`; all tests use checked-in fixtures/consistent synthetic blocks (no runtime downloads or fabricated prevouts/headers).
+- CAR byte-range indexing tested against `@ipld/car`; tests load checked-in fixtures and use internally consistent synthetic blocks (no runtime downloads).
 
 ## Verification Snapshot
 
 - **1,000-block raw check** (`verify-raw-consistency.ts out/mainnet-1000 --pow`): **0 errors**, blocks `948242..949241`, 4,443,324 raw txs scanned, 685 Tacit blocks, 258,597 Tacit txs, 259,282 IPLD blocks, 306,040,693 CAR bytes. Per block: RPC/source/PoW, `processBlock`, CAR decode/encode parity, `verifyBlockCar`, `inspectCar` manifest.
-- **Root coverage** (`bun test --coverage tests/*.test.ts`): **82.15% funcs / 84.32% lines**, 371 tests, 7,638 assertions.
-- Highest coverage: `validator/bitcoin.ts` 100/100, `indexer/nodes.ts` 100/100, `indexer/car.ts` 100/98.6, `validator/wire.ts` 97/99.7, `validator/index.ts` 97.8/99.2.
+- **Root coverage** (`bun test --coverage tests/*.test.ts`): **69.15% funcs / 73.47% lines** across all included files, including upstream `tacit-spec` JS imported by parity/reveal tests; 371 tests, 7,638 assertions.
+- Core source coverage: `validator/bitcoin.ts` 100/100, `indexer/nodes.ts` 100/100, `indexer/car.ts` 95.5/98.1, `validator/wire.ts` 97.2/99.7, `validator/index.ts` 97.8/99.2, `common/codec.ts` 95.7/91.9.
 - Lower coverage: CLI scripts (~31–100%; lowest `db/car-export.ts`, `lib/infra.ts`, `blocks-import.ts`), `validator/rules.ts` (~93/90), `envelope.ts` (~90/97.6), `config.ts` `loadPinConfig`.
 
 ### Edges Not Covered Locally

@@ -8,7 +8,7 @@
 |---|---|---|
 | Tacit-bearing blocks / txs | 685 blocks / 258,597 txs | 315 blocks skipped for CAR/R2 |
 | Peak block | 3,937 txs (`#948580`), 4.37 MB CAR | O(N) `buildMerkleTree()` avoids per-tx rebuild |
-| Total CAR archive | 291.86 MB (436.3 KB/Tacit block) | One immutable R2 PUT per Tacit block |
+| Total CAR archive | 306,040,693 B (291.86 MiB; ~446.8 KiB/Tacit block) | One immutable R2 PUT per Tacit block |
 | D1 batch shape | ~5–8 statements/block via `json_each(?)` (≤512 KB chunks) | `meta_stats` keeps list/health reads at 1 row |
 | Worker DAG CPU | ~30–180 ms/block (up to ~300 ms dense blocks) | Paid CPU limit recommended for mint storms |
 

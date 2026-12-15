@@ -71,6 +71,8 @@ type VinEntry struct {
   witness [Bytes | &RawWitness]
 }
 
+type RawWitness bytes
+
 type VoutEntry {
   pubkey bytes
   value Uint

@@ -56,5 +56,5 @@ bun run db:car-import <file.car> && bun run db:car-export
 - Use `.ts` extensions in source imports; explicit return types on exported functions; prefer `interface`; avoid `any`.
 - Never commit generated/local outputs: `out/`, `dist/`, `archive/`, `node_modules/`, `.wrangler/`, `.helia-store/`, `.env`, `.dev.vars`, SQLite/CAR/log files, drizzle snapshots.
 - Use `verbosity 2` / `verbosity 3` wording, never `v2`/`v3` RPC shorthand.
-- Upstream sync: `git submodule update --remote tacit-spec` (or update to `origin/main`), verify `SPEC.md`/§3.9 changes, update `src/validator/wire.ts`, run `bun run spec-catalog`, root + worker + Helia tests, and `bun run check:submodule`.
+- Upstream sync: `git submodule update --remote tacit-spec` (or update to `origin/main`), verify `SPEC.md`/§3.9 changes, update `src/validator/wire.ts`, run `bun scripts/spec-catalog.ts`, root + worker + Helia tests, and `bun run check:submodule`.
 - Schema changes: update `src/common/types.ts`, `src/indexer/nodes.ts`, `car.ts`, `walker.ts`, `docs/indexer.md`, and related tests.

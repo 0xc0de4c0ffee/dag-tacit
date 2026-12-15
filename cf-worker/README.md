@@ -46,14 +46,14 @@ cp .dev.vars.example .dev.vars
 bun run d1:migrate:local
 wrangler dev --local --port 8788 --var ALLOW_LOCAL_ADMIN:true
 
-bun test cf-worker/tests/worker.test.ts
-bun test cf-worker/tests/regtest-e2e.test.ts   # needs local bitcoind + wrangler state
-bun cf-worker/scripts/backfill-local.ts --from-dir ../out/mainnet-1000 --from 948242 --count 100 --url http://127.0.0.1:8788
+bun test tests/worker.test.ts
+bun test tests/regtest-e2e.test.ts   # needs local bitcoind + wrangler state
+bun scripts/backfill-local.ts --from-dir ../out/mainnet-1000 --from 948242 --count 100 --url http://127.0.0.1:8788
 
 wrangler r2 bucket create dag-tacit-cars
 wrangler secret put BITCOIN_RPC_URLS
 wrangler secret put ADMIN_TOKEN
 bun run d1:migrate:remote
-bun cf-worker/scripts/push-to-cf.ts
+bun scripts/push-to-cf.ts
 wrangler deploy
 ```
