@@ -240,6 +240,13 @@ describe('DagTacitWalker & TacitValidator.verifyBlockCar', () => {
     expect(okResult.txCount).toBe(1)
     expect(okResult.verifiedTxs).toBe(1)
     expect(okResult.errors).toEqual([])
+    const tx = block.tx[1]!
+    const trustedWtxids = new Map([[tx.txid, tx.hash!]])
+    expect(validator.verifyBlockCar(built.carBytes, { trustedWtxids }).ok).toBe(true)
+    trustedWtxids.set(tx.txid, '00'.repeat(32))
+    expect(validator.verifyBlockCar(built.carBytes, { trustedWtxids }).ok).toBe(false)
+    trustedWtxids.clear()
+    expect(validator.verifyBlockCar(built.carBytes, { trustedWtxids }).ok).toBe(false)
 
     // Corrupt a payload byte inside the Tx block in CAR without changing its CID
     const tampered = Uint8Array.from(built.carBytes)
