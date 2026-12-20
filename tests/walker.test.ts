@@ -5,7 +5,7 @@ import { sha256 } from '@noble/hashes/sha2'
 import { concatBytes } from '@noble/hashes/utils'
 import { CID } from 'multiformats/cid'
 import { encodeNode } from '../src/indexer/index.ts'
-import { createCarEntry } from '../src/indexer/car.ts'
+import { assembleCarFile, createCarEntry } from '../src/indexer/car.ts'
 import {
   DagTacitGenerator,
   DagTacitWalker,
@@ -189,6 +189,10 @@ describe('DagTacitWalker & TacitValidator.verifyBlockCar', () => {
 
     const leaf = walker.resolveWitnessItem(tx0.vin[0]!.witness[1]!)
     expect(leaf).toEqual(witnessScript)
+    const link = CID.asCID(tx0.vin[0]!.witness[1])!
+    const damaged = DagTacitWalker.fromMap(new Map([[link.toString(), new Uint8Array(1)]]))
+    expect(() => damaged.resolveWitnessItem(link)).toThrow('CID digest mismatch')
+    expect(() => damaged.getRawBlock(link)).toThrow('CID digest mismatch')
     expect(walker.resolvePath('/txs/0/vin/0/witness/1')).toEqual(witnessScript)
     expect(walker.resolvePath('/header/nTx')).toBe(2)
 
@@ -247,6 +251,7 @@ describe('DagTacitWalker & TacitValidator.verifyBlockCar', () => {
     const txSlice = indexCarOffsets(tampered).get(txCid)!
     tampered[txSlice.offset + Math.floor(txSlice.length / 2)] ^= 0xff
 
+    expect(() => DagTacitWalker.fromCar(tampered).getTxAt(undefined, 0)).toThrow('CID digest mismatch')
     // Corrupted CBOR or CID digest mismatch fails closed cleanly
     try {
       const badResult = validator.verifyBlockCar(tampered)
@@ -276,6 +281,19 @@ describe('DagTacitWalker & TacitValidator.verifyBlockCar', () => {
     expect(makeRangeWalker({ '0': blockCid }).walkRange()).toHaveLength(1)
     expect(() => makeRangeWalker({ '00': blockCid }).walkRange()).toThrow(/canonical decimal/)
     expect(() => makeRangeWalker({ '1': blockCid }).walkRange()).toThrow(/contiguous/)
+  })
+
+  test('chain verification requires a proof even when the header is present', async () => {
+    const { block } = strictSyntheticBlock(948260, 0x77, false)
+    const built = new DagTacitGenerator().fromBlock(block, null, 0, block.tx.map(t => t.txid))!
+    const walker = DagTacitWalker.fromCar(built.carBytes)
+    const { merkleProof, ...partial } = walker.getTxAt(undefined, 0)
+    expect(merkleProof).toBeDefined()
+    const tx = encodeNode(partial)
+    const root = encodeNode({ ...walker.getBlock(), txs: [tx.cid] })
+    const result = await new TacitValidator().verifyCarChain([assembleCarFile(root.cid, [root, tx])])
+    expect(result.ok).toBe(false)
+    expect(result.errors.join(' ')).toContain('missing Merkle proof')
   })
 
   test('verifyBlockCar rejects Block.hash that does not match the serialized header', () => {
