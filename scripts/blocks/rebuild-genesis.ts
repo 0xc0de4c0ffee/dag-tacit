@@ -65,9 +65,9 @@ export async function rebuildGenesisRange(
       if (!carriers.length) continue
       const stored: BitcoinTx = { ...tx, tx_index: txIndex, vin: tx.vin.map(v => ({ ...v })) }
       for (const [vinIndex, vin] of stored.vin.entries()) {
-        if (!vin.txid || !Number.isSafeInteger(vin.vout) || vin.vout! < 0) {
-          issues.push({ height, txid: tx.txid, vin: vinIndex, check: 'previous-output', status: 'failed', reason: 'Missing previous outpoint' })
-          throw new Error(`Missing previous outpoint ${height}:${tx.txid}:${vinIndex}`)
+        if (typeof vin.txid !== 'string' || !/^[0-9a-fA-F]{64}$/.test(vin.txid) || !Number.isSafeInteger(vin.vout) || vin.vout! < 0) {
+          issues.push({ height, txid: tx.txid, vin: vinIndex, check: 'previous-output', status: 'failed', reason: 'Missing or invalid previous outpoint' })
+          throw new Error(`Missing or invalid previous outpoint ${height}:${tx.txid}:${vinIndex}`)
         }
         const parentId = vin.txid.toLowerCase()
         let parent = parents.get(parentId)

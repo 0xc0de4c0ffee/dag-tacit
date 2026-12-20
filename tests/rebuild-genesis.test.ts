@@ -67,3 +67,20 @@ test('missing previous transaction stops checkpoint instead of inventing prevout
     rmSync(temp, { recursive: true, force: true })
   }
 })
+
+test('rejects malformed parent IDs before requesting a parent or writing a checkpoint', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'dag-rebuild-'))
+  try {
+    const invalid = { ...carrier, vin: [{ ...carrier.vin[0]!, txid: 'g'.repeat(64) }, carrier.vin[1]!] }
+    const rpc = (async (method: string) => {
+      if (method === 'getblockhash') return 'cc'.repeat(32)
+      if (method === 'getblock') return { height: 948242, hash: 'cc'.repeat(32), time: 1, tx: [invalid] }
+      throw new Error('unexpected parent request')
+    }) as BitcoinRpcClient
+    const out = join(temp, 'rebuild')
+    await expect(rebuildGenesisRange(rpc, out, join(temp, 'debug'), 948242, 948242)).rejects.toThrow('invalid previous outpoint')
+    expect(existsSync(join(out, 'index.json'))).toBe(false)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
