@@ -116,7 +116,6 @@ const WRANGLER_BIN = Bun.which(resolve(WORKER_CWD, 'node_modules/.bin/wrangler')
 const D1_ENV = {
   ...process.env,
   CI: 'true',
-  PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${homedir()}/.yarn/bin:${process.env.PATH ?? ''}`,
 }
 
 function d1Exec(sql: string): void {
@@ -147,11 +146,11 @@ beforeAll(async () => {
     cwd: WORKER_CWD,
     env: D1_ENV,
   })
-  proc = Bun.spawn([WRANGLER_BIN, 'dev', '--local', '--persist-to', TEST_STATE_DIR, '--port', String(PORT), '--test-scheduled', '--var', 'ALLOW_LOCAL_ADMIN:true', '--var', 'ADMIN_TOKEN:test-secret'], {
+  proc = Bun.spawn([WRANGLER_BIN, 'dev', '--local', '--persist-to', TEST_STATE_DIR, '--port', String(PORT), '--test-scheduled', '--var', 'ADMIN_TOKEN:test-secret'], {
     cwd: WORKER_CWD,
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${homedir()}/.yarn/bin:${process.env.PATH ?? ''}`, NO_PROXY: '127.0.0.1,localhost', http_proxy: '', https_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '' },
+    env: { ...process.env, NO_PROXY: '127.0.0.1,localhost', http_proxy: '', https_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '' },
   })
   await waitForReady(`${BASE}/health`, 25_000)
 }, 45_000)
@@ -297,6 +296,7 @@ describe('cf-worker local integration (D1 + R2 + DO + /v1 API)', () => {
 
     const proofRes = await fetch(`${BASE}/v1/tx/${txid}/merkle-proof`)
     expect(proofRes.status).toBe(200)
+    expect(proofRes.headers.get('cache-control')).toBe('no-store')
     const proofBody = (await proofRes.json()) as { block_height: number; merkle: string[]; pos: number; header: { merkle: string; previous: string } }
     expect(proofBody.block_height).toBe(STRICT_HEIGHT)
     expect(Array.isArray(proofBody.merkle)).toBe(true)

@@ -10,7 +10,7 @@ Cloudflare Worker serving a Bitcoin → IPLD DAG-CBOR/CARv1 index: R2 immutable 
 - **D1 (`DB`)**: five tables `blocks`, `txs`, `raw_blobs`, `vouts`, `meta_stats`; stores CIDv1 + `(car_offset, car_len)` for O(1) R2 range reads (~2 KB per tx), cascade delete/reorg rollback, and atomic `json_each(?)` batching.
 - **Sync (`SyncCoordinator` DO + cron watchdog)**: multi-RPC failover; verbosity-2 magic pre-scan using shared `txHasTacitEnvelopeStart()`, upgraded to verbosity-3 whenever a Tacit tx is present; `/admin/ingest` rejects malformed/strict-source-invalid data with `400`. Adaptive alarms: 15s catchup, 5m idle, 15-min cron watchdog; `POST /admin/notify` for `-blocknotify`.
 - **Integrity**: R2 range reads and `/ipfs` verify CID SHA-256 digests before DAG-CBOR decode; gateway resolves raw `0x55` witness links. Direct npm imports (`@ipld/car`, `@ipld/dag-cbor`, `@noble/hashes`, `multiformats`, `dag-tacit`) are declared in `package.json`.
-- **Security**: `API_LIMITER` (120 req/60s/IP); regex/request validation before D1/R2; `/admin/*` bearer-token protected (`ADMIN_TOKEN`, local `ALLOW_LOCAL_ADMIN` opt-in).
+- **Security**: `API_LIMITER` (120 req/60s/IP including /health); regex/request validation before D1/R2; `/admin/*` bearer-token protected (`ADMIN_TOKEN`).
 
 ## API
 
@@ -36,17 +36,18 @@ Cloudflare Worker serving a Bitcoin → IPLD DAG-CBOR/CARv1 index: R2 immutable 
 
 ### Admin
 
-`POST /admin/ingest` accepts a full verbosity-3 block or a stripped `{block, allTxids}` payload; `POST /admin/notify` arms the sync DO. Both require bearer auth in production.
+`POST /admin/ingest` accepts a full verbosity-3 block or a stripped `{block, allTxids}` payload; `POST /admin/notify` arms the sync DO. Both require bearer auth in local development and production.
 
 ## Local Dev & Deploy
 
 ```bash
 cd cf-worker
-cp .dev.vars.example .dev.vars
+export ADMIN_TOKEN="$(openssl rand -hex 32)"
+sed "s/^ADMIN_TOKEN=.*/ADMIN_TOKEN=$ADMIN_TOKEN/" .dev.vars.example > .dev.vars
 bun run d1:migrate:local
-wrangler dev --local --port 8788 --var ALLOW_LOCAL_ADMIN:true
+wrangler dev --local --port 8788
 
-bun test tests/worker.test.ts
+bun run test
 bun test tests/regtest-e2e.test.ts   # needs local bitcoind + wrangler state
 bun scripts/backfill-local.ts --from-dir ../out/mainnet-1000 --from 948242 --count 100 --url http://127.0.0.1:8788
 
