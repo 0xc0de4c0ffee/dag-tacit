@@ -147,19 +147,21 @@ function chunkJsonRows<T>(rows: T[], maxRows = 2000, maxBytes = 512_000): string
   return chunks
 }
 
-/** Walk back up to REORG_WINDOW blocks and roll back orphaned rows in D1. */
+/** REORG_WINDOW bounds each D1 page. Confirm the surviving tip before mutating the index. */
 export async function checkAndHandleReorg(env: WorkerEnv, windowSize: number): Promise<number | null> {
-  const { results } = await env.DB.prepare(
-    'SELECT height, hash FROM blocks ORDER BY height DESC LIMIT ?',
-  ).bind(windowSize).all<{ height: number; hash: string }>()
-
-  if (!results.length) return null
-
+  if (!Number.isSafeInteger(windowSize) || windowSize < 1) throw new Error('Invalid REORG_WINDOW')
   let rollbackFrom: number | null = null
-  for (const row of results) {
-    const chainHash = await rpc<string>(env, 'getblockhash', [row.height])
-    if (chainHash === row.hash) break
-    rollbackFrom = row.height
+  search: while (true) {
+    const page: D1Result<{ height: number; hash: string }> = await env.DB.prepare(
+      'SELECT height, hash FROM blocks WHERE height < ? ORDER BY height DESC LIMIT ?',
+    ).bind(rollbackFrom ?? Number.MAX_SAFE_INTEGER, windowSize).all()
+    for (const row of page.results) {
+      const chainHash = await rpc<string>(env, 'getblockhash', [row.height])
+      if (typeof chainHash !== 'string' || !/^[0-9a-f]{64}$/i.test(chainHash)) throw new Error('Invalid RPC block hash')
+      if (chainHash.toLowerCase() === row.hash.toLowerCase()) break search
+      rollbackFrom = row.height
+    }
+    if (page.results.length < windowSize) break
   }
 
   if (rollbackFrom !== null) {

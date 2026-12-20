@@ -10,7 +10,7 @@ import { bytesToHex, processBlock } from '../../src/indexer/index.ts'
 import { buildBlockCarFile } from '../../src/indexer/car.ts'
 import { flagValue, jsonNode, loadDotEnv, NETWORK_CLI_HELP, parseNetworkCli, utcDay } from '../utils.ts'
 import type { BitcoinBlock, BitcoinTx, DebugTx, ProcessedBlock } from '../../src/common/index.ts'
-import { nextFetchedBlock } from './fetch-progress.ts'
+import { nextFetchedBlock, replayHeight, invalidateCarOutputs } from './fetch-progress.ts'
 import { assertRpcNetwork } from './rpc-network.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -222,28 +222,18 @@ if (existsSync(idxFilePath)) {
   if (idx.blocks.length > 0 || typeof idx.scanned_to === 'number') {
     const reorgDepth = config.reorgDepth
     const checkHeight = typeof idx.scanned_to === 'number' ? idx.scanned_to : idx.blocks[idx.blocks.length - 1].height
-    const checkHash = idx.last_hash || (idx.blocks.length ? idx.blocks[idx.blocks.length - 1].hash : '')
-    if (!checkHash) {
-      console.log(`[reorg] skip: no stored hash for #${checkHeight}, fetching…`)
-      idx.last_hash = await rpc('getblockhash', [checkHeight]) as string
-    }
-    const checkFrom = Math.max(START_HEIGHT, checkHeight - reorgDepth + 1)
-    if (checkFrom <= checkHeight) {
-      const storedByHeight = new Map(idx.blocks.map(b => [b.height, b] as const))
-      const tipHash = await rpc('getblockhash', [checkHeight]) as string
-
-      if (tipHash !== checkHash) {
-        console.log(`\n[reorg] #${checkHeight} hash mismatch — walking back`)
-        let cutoff = checkHeight
-        for (let h = checkHeight - 1; h >= checkFrom; h--) {
-          const rpcHash = await rpc('getblockhash', [h]) as string
-          const stored = storedByHeight.get(h)
-          if (stored && stored.hash === rpcHash) {
-            cutoff = h + 1
-            break
-          }
-          cutoff = h
-        }
+    const storedByHeight = new Map(idx.blocks.map(b => [b.height, b] as const))
+    const checkHash = idx.last_hash ?? storedByHeight.get(checkHeight)?.hash
+    if (checkHeight >= START_HEIGHT) {
+      const canonicalHash = async (height: number): Promise<string> => {
+        const hash = await rpc('getblockhash', [height])
+        if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash)) throw new Error(`Invalid RPC hash at #${height}`)
+        return hash.toLowerCase()
+      }
+      const tipHash = await canonicalHash(checkHeight)
+      if (tipHash !== checkHash?.toLowerCase()) {
+        console.log(`\n[reorg] #${checkHeight} hash missing or mismatched — walking back`)
+        const cutoff = await replayHeight(idx.blocks, START_HEIGHT, checkHeight, reorgDepth, canonicalHash)
         console.log(`[reorg] fork at #${cutoff - 1}, removing ${checkHeight - cutoff + 1} blocks from #${cutoff}`)
 
         const removed = idx.blocks.filter(b => b.height >= cutoff)
@@ -305,18 +295,12 @@ if (existsSync(idxFilePath)) {
           }
         }
 
-        // Clean car range/daily indices
-        for (const sub of ['range', 'daily']) {
-          const subIdx = resolve(DATA_ROOT, 'car', sub, 'index.json')
-          if (existsSync(subIdx)) rmSync(subIdx)
-        }
+        invalidateCarOutputs(resolve(DATA_ROOT, 'car'), cutoff)
 
         idx.blocks = idx.blocks.filter(b => b.height < cutoff)
-        idx.total_blocks = idx.blocks.length
-        idx.total_envs = idx.blocks.reduce((s, b) => s + (b.tacit_count ?? 0), 0)
         idx.scanned_to = cutoff - 1
-        idx.last_hash = cutoff > checkFrom ? (storedByHeight.get(cutoff - 1)?.hash) : undefined
-        writeFileSync(idxFilePath, JSON.stringify(idx, null, 2) + '\n')
+        idx.last_hash = storedByHeight.get(cutoff - 1)?.hash
+        saveIndex(idx)
         if (resume > cutoff) resume = cutoff
         console.log(`[reorg] reset to #${cutoff}, removed ${removed.length} tacit blocks`)
       } else {

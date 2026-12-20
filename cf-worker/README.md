@@ -8,7 +8,7 @@ Cloudflare Worker serving a Bitcoin → IPLD DAG-CBOR/CARv1 index: R2 immutable 
 
 - **R2 (`CARS`)**: one immutable CARv1 per Tacit block at `cars/<blockCid>.car`; non-Tacit blocks produce no CAR and do not advance `tacit_index`/`parent_cid`.
 - **D1 (`DB`)**: five tables `blocks`, `txs`, `raw_blobs`, `vouts`, `meta_stats`; stores CIDv1 + `(car_offset, car_len)` for O(1) R2 range reads (~2 KB per tx), cascade delete/reorg rollback, and atomic `json_each(?)` batching.
-- **Sync (`SyncCoordinator` DO + cron watchdog)**: multi-RPC failover; verbosity-2 magic pre-scan using shared `txHasTacitEnvelopeStart()`, upgraded to verbosity-3 whenever a Tacit tx is present; `/admin/ingest` rejects malformed/strict-source-invalid data with `400`. Adaptive alarms: 15s catchup, 5m idle, 15-min cron watchdog; `POST /admin/notify` for `-blocknotify`.
+- **Sync (`SyncCoordinator` DO + cron watchdog)**: multi-RPC failover; verbosity-2 magic pre-scan using shared `txHasTacitEnvelopeStart()`, upgraded to verbosity-3 whenever a Tacit tx is present; `/admin/ingest` rejects malformed/strict-source-invalid data with `400`. Rollback checks up to `REORG_WINDOW` rows per page until it confirms a surviving tip or exhausts the index. Adaptive alarms: 15s catchup, 5m idle, 15-min cron watchdog; `POST /admin/notify` for `-blocknotify`.
 - **Integrity**: R2 range reads and `/ipfs` verify CID SHA-256 digests before DAG-CBOR decode; gateway resolves raw `0x55` witness links. Direct npm imports (`@ipld/car`, `@ipld/dag-cbor`, `@noble/hashes`, `multiformats`, `dag-tacit`) are declared in `package.json`.
 - **Security**: `API_LIMITER` (120 req/60s/IP); regex/request validation before D1/R2; `/admin/*` bearer-token protected (`ADMIN_TOKEN`, local `ALLOW_LOCAL_ADMIN` opt-in).
 

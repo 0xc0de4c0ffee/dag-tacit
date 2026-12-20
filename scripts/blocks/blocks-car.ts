@@ -28,7 +28,7 @@ Create CAR files from DAG-CBOR nodes.
 Options:
   --from <height>    Starting BTC block height (default: all)
   --to <height>      Ending BTC block height (default: all)
-  --force            Rebuild and overwrite existing CAR files
+  --force            Rebuild per-block CARs too (aggregates are always rebuilt)
   --blocks-only      Only create per-block CARs (skip range and daily)
   --help, -h         Show this help
 
@@ -103,7 +103,8 @@ function relPath(p: string): string {
 }
 
 function writeCarFile(file: string, blocks: typeof sortedBlocks, mode: 'block' | 'range' | 'daily' = 'range') {
-  if (!force && existsSync(file)) {
+  // Height ranges can survive a reorg unchanged while their contents change.
+  if (mode === 'block' && !force && existsSync(file)) {
     return carMeta(file, blocks, mode)
   }
   mkdirSync(dirname(file), { recursive: true })
