@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { BitcoinRpcClient, BitcoinBlock } from '../src/common/index.ts'
 import { assertRpcNetwork, PUBLIC_SIGNET_CHALLENGE } from '../scripts/blocks/rpc-network.ts'
-import { nextFetchedBlock } from '../scripts/blocks/fetch-progress.ts'
+import { nextFetchedBlock, replayHeight, invalidateCarOutputs } from '../scripts/blocks/fetch-progress.ts'
 import { outputRoot } from '../scripts/blocks/output-root.ts'
 import { carPathForArgs, resolveFiles } from '../scripts/blocks/blocks-import.ts'
 import { captureFullBlocks } from '../scripts/blocks/full-capture.ts'
@@ -510,4 +510,30 @@ describe('raw capture verification', () => {
       writeFileSync(join(dir, '2.json'), JSON.stringify({ ...next, height: 2 })); expect(run().exitCode).toBe(0)
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+})
+
+test('sparse captures resume from a confirmed ancestor beyond the reorg window', async () => {
+  const blocks = [100, 120, 140, 160, 180, 200].map(height => ({ height, hash: String(height) }))
+  const chain = async (height: number) => height <= 120 ? String(height) : 'changed'
+  expect(await replayHeight(blocks, 90, 210, 2, chain)).toBe(121)
+  expect(await replayHeight(blocks, 90, 140, 2, chain)).toBe(121)
+  expect(await replayHeight(blocks, 90, 210, 2, async () => 'changed')).toBe(90)
+  await expect(replayHeight(blocks, 90, 210, 2, async () => { throw new Error('offline') })).rejects.toThrow('offline')
+})
+
+test('rollback removes overlapping range and daily CARs even without a current index', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dag-rollback-'))
+  try {
+    const day = join(root, 'daily', '2026-12-20')
+    mkdirSync(day, { recursive: true })
+    mkdirSync(join(root, 'range'))
+    const stale = ['index.json', 'range/index.json', 'range/dag-tacit-0-2-100-200.car', 'daily/2026-12-20/dag-tacit-2-200.car']
+    const kept = ['range/dag-tacit-0-1-100-150.car', 'daily/2026-12-20/other.car']
+    for (const file of [...stale, ...kept]) writeFileSync(join(root, file), 'fixture')
+    invalidateCarOutputs(root, 200)
+    for (const file of stale) expect(existsSync(join(root, file))).toBe(false)
+    for (const file of kept) expect(existsSync(join(root, file))).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
