@@ -9,7 +9,6 @@ interface __BaseEnv_Env {
 	START_HEIGHT: "948242";
 	REORG_WINDOW: "6";
 	MAX_BLOCKS_PER_TICK: "1";
-	ALLOW_LOCAL_ADMIN: string;
 	BITCOIN_RPC_URL: string;
 	SYNC_COORDINATOR: DurableObjectNamespace<import("./src/index").SyncCoordinator>;
 }
@@ -25,7 +24,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BITCOIN_NETWORK" | "START_HEIGHT" | "REORG_WINDOW" | "MAX_BLOCKS_PER_TICK" | "ALLOW_LOCAL_ADMIN" | "BITCOIN_RPC_URL">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BITCOIN_NETWORK" | "START_HEIGHT" | "REORG_WINDOW" | "MAX_BLOCKS_PER_TICK" | "BITCOIN_RPC_URL">> {}
 }
 declare module "*.txt" {
 	const value: string;

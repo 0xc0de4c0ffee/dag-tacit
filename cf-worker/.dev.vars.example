@@ -1,6 +1,6 @@
 # Local development secrets for `wrangler dev` (copy to .dev.vars — never commit .dev.vars)
-ALLOW_LOCAL_ADMIN=true
-ADMIN_TOKEN=local-dev-token
+# Set a unique local bearer token to enable /admin/*
+ADMIN_TOKEN=
 # Optional: Bitcoin JSON-RPC endpoints for live local sync. The Worker prefers
 # BITCOIN_RPC_URL_<BITCOIN_NETWORK>, then BITCOIN_RPC_URLS, then BITCOIN_RPC_URL.
 # BITCOIN_RPC_URL_MAINNET=https://your-btc-rpc.example.com

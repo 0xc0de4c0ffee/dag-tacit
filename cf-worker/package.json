@@ -7,7 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests/worker.test.ts",
+    "test": "bun test tests/worker.test.ts tests/*.unit.test.ts",
     "d1:migrate:local": "wrangler d1 migrations apply dag-tacit-db --local",
     "d1:migrate:remote": "wrangler d1 migrations apply dag-tacit-db --remote",
     "backfill:local": "bun scripts/backfill-local.ts",

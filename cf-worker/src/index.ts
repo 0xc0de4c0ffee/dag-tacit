@@ -73,7 +73,7 @@ async function isAdminAuthorized(request: Request, env: WorkerEnv): Promise<bool
     ])
     return crypto.subtle.timingSafeEqual(provided, expected)
   }
-  return env.ALLOW_LOCAL_ADMIN === 'true'
+  return false
 }
 /** Read a request body with a hard byte cap (content-length AND actual streamed bytes). */
 async function readLimitedText(request: Request, maxBytes: number): Promise<string | null> {
@@ -158,7 +158,7 @@ export default {
     const path = url.pathname
 
     // Cloudflare native rate limiting (120 req / 60s per IP) on public endpoints before touching D1/R2
-    if (env.API_LIMITER && path !== '/health' && !(path.startsWith('/admin/') && await isAdminAuthorized(request, env))) {
+    if (env.API_LIMITER && !(path.startsWith('/admin/') && await isAdminAuthorized(request, env))) {
       const ip = request.headers.get('cf-connecting-ip') ?? 'local'
       const { success } = await env.API_LIMITER.limit({ key: ip })
       if (!success) {
@@ -369,7 +369,7 @@ export default {
           merkle: txNode.merkleProof ? txNode.merkleProof.map(bytesToHex) : [],
           pos: tx.tx_index,
           header: blkNode?.header ? toJsonSafe(blkNode.header) : null,
-        }, 200, IMMUTABLE_CACHE)
+        }, 200, 'no-store')
       } else {
         const formatted = await resolveAndFormatTx(env, txNode)
         response = new Response(String(formatted.hex ?? ''), {

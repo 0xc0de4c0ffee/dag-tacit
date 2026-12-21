@@ -69,7 +69,6 @@ async function startIsolatedWorker(port: number, label: string): Promise<WorkerI
   const env = {
     ...process.env,
     CI: 'true',
-    PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${homedir()}/.yarn/bin:${process.env.PATH ?? ''}`,
     NO_PROXY: '127.0.0.1,localhost',
     http_proxy: '',
     https_proxy: '',
@@ -84,7 +83,7 @@ async function startIsolatedWorker(port: number, label: string): Promise<WorkerI
     throw new Error(`D1 migration failed: ${mig.stderr.toString()} ${mig.stdout.toString()}`)
   }
   const proc = Bun.spawn(
-    [wranglerBin, 'dev', '--local', '--persist-to', stateDir, '--port', String(port), '--var', 'ALLOW_LOCAL_ADMIN:true'],
+    [wranglerBin, 'dev', '--local', '--persist-to', stateDir, '--port', String(port), '--var', 'ADMIN_TOKEN:regtest-secret'],
     { cwd, stdout: 'pipe', stderr: 'pipe', env },
   )
   const baseUrl = `http://127.0.0.1:${port}`
@@ -141,7 +140,7 @@ describe('cf-worker regtest E2E (verbosity 3 full prevouts)', () => {
       const rawBlock = JSON.parse(readFileSync(resolve(EDGE_DIR, `blocks-verbosity-3/block-${h}.json`), 'utf8'))
       const res = await fetch(`${worker.baseUrl}/admin/ingest`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { authorization: 'Bearer regtest-secret', 'content-type': 'application/json' },
         body: JSON.stringify(rawBlock),
       })
       expect(res.status).toBe(200)
@@ -299,7 +298,7 @@ describe('cf-worker regtest E2E (verbosity 3 full prevouts)', () => {
     const blockARaw = JSON.parse(readFileSync(resolve(EDGE_DIR, `blocks-verbosity-3/block-${manifest.tacitHeights[0]}.json`), 'utf8'))
     const reIngest = (await (await fetch(`${worker.baseUrl}/admin/ingest`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { authorization: 'Bearer regtest-secret', 'content-type': 'application/json' },
       body: JSON.stringify(blockARaw),
     })).json()) as { blockCid: string }
     expect(reIngest.blockCid).toBe(blockCids.get(manifest.tacitHeights[0])!)
@@ -382,7 +381,7 @@ describe('cf-worker regtest E2E (verbosity 2 probe-only & strict CAR rejection)'
       // Direct archival ingest of verbosity-2 block fails closed (preserves verbosity-3 CID determinism)
       const res = await fetch(`${worker.baseUrl}/admin/ingest`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { authorization: 'Bearer regtest-secret', 'content-type': 'application/json' },
         body: JSON.stringify(verb2Block),
       })
       expect(res.status).toBe(400)
