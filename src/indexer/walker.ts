@@ -87,7 +87,12 @@ export class DagTacitWalker {
 
   /** Return raw stored bytes for a CIDv1 without decoding DAG-CBOR. */
   getRawBlock(cid: string | CID): Uint8Array | undefined {
-    return this.store.get(toCidString(cid))
+    const parsed = typeof cid === 'string' ? CID.parse(cid) : cid
+    const bytes = this.store.get(parsed.toString())
+    if (bytes && ((parsed.code !== DAG_CBOR_CODE && parsed.code !== RAW_CODEC) || !cidDigestMatches(parsed, bytes))) {
+      throw new Error(`CID digest mismatch or unsupported codec: ${parsed}`)
+    }
+    return bytes
   }
 
   /** Verify SHA-256 multihash integrity of a stored DAG-CBOR (`0x71`) or raw (`0x55`) block. */
@@ -107,7 +112,9 @@ export class DagTacitWalker {
   private decodeCbor(cid: string | CID): unknown {
     const key = toCidString(cid)
     if (this.cache.has(key)) return this.cache.get(key)
-    const bytes = this.store.get(key)
+    const parsed = CID.parse(key)
+    if (parsed.code !== DAG_CBOR_CODE) throw new Error(`Expected DAG-CBOR CID: ${key}`)
+    const bytes = this.getRawBlock(parsed)
     if (!bytes) throw new Error(`Missing block for CID: ${key}`)
     const decoded = dagCbor.decode(bytes)
     this.cache.set(key, decoded)
@@ -158,7 +165,7 @@ export class DagTacitWalker {
     if (!linkCid || linkCid.code !== RAW_CODEC) {
       throw new Error(`Invalid witness item link CID: ${String(item)}`)
     }
-    const bytes = this.store.get(linkCid.toString())
+    const bytes = this.getRawBlock(linkCid)
     if (!bytes) throw new Error(`Missing raw witness leaf in store: ${linkCid.toString()}`)
     return bytes
   }

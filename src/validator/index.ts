@@ -725,9 +725,6 @@ export class TacitValidator {
     if (!blockCid) throw new Error('CAR has no root CID')
 
     const errors: string[] = []
-    if (!walker.verifyCid(blockCid)) {
-      errors.push(`Block root CID digest mismatch: ${blockCid}`)
-    }
     const block = walker.getBlock(blockCid)
     if (!block.header) {
       errors.push(`Block #${block.height} is missing inline Bitcoin header evidence`)
@@ -775,19 +772,11 @@ export class TacitValidator {
       const txCid = block.txs[i]!
       const txCidStr = txCid.toString()
       reachableCids.add(txCidStr)
-      if (!walker.verifyCid(txCid)) {
-        errors.push(`Tx[${i}] CID digest mismatch: ${txCidStr}`)
-        txOk = false
-      }
       const tx = walker.getTx(txCid)
       for (let vi = 0; vi < tx.vin.length; vi++) {
         for (let wi = 0; wi < tx.vin[vi]!.witness.length; wi++) {
           const wCid = CID.asCID(tx.vin[vi]!.witness[wi])
           if (wCid !== null) reachableCids.add(wCid.toString())
-          if (wCid !== null && !walker.verifyCid(wCid)) {
-            errors.push(`Tx[${i}] vin[${vi}].witness[${wi}] raw CID digest mismatch: ${wCid.toString()}`)
-            txOk = false
-          }
         }
       }
 
@@ -850,7 +839,7 @@ export class TacitValidator {
    * - Every CAR decodes and passes CIDv1 integrity checks
    * - `parent` CID of block `i` equals `blockCid` of block `i - 1`
    * - `height` strictly increases and `block` (tacitBlockIndex) increments by 1
-   * - Every embedded `Tx.merkleProof` verifies against `Block.header.merkle`
+   * - Each block has a header and every transaction has a valid Merkle proof against it
    *
    * Offset segments (starting at a non-zero `block` index / non-null `parent`)
    * are accepted by default; pass `{ requireRooted: true }` to also enforce
@@ -913,7 +902,11 @@ export class TacitValidator {
       }
 
       const { txsWithMerkleProof, verifiedMerkleProofs } = merkleProofSummary(archive)
-      if (txsWithMerkleProof > 0 && verifiedMerkleProofs !== txsWithMerkleProof) {
+      if (!archive.header) errors.push(`block[${i}]: missing Bitcoin header`)
+      if (txsWithMerkleProof !== archive.txs.length) {
+        errors.push(`block[${i}]: ${archive.txs.length - txsWithMerkleProof} missing Merkle proof(s)`)
+      }
+      if (verifiedMerkleProofs !== txsWithMerkleProof) {
         errors.push(`block[${i}] (#${archive.node.height}): ${txsWithMerkleProof - verifiedMerkleProofs} Merkle proof(s) failed verification`)
       }
 

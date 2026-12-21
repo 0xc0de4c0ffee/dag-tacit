@@ -16,12 +16,12 @@ Facade in [`src/validator/index.ts`](../src/validator/index.ts) with injectable 
 | `verifyPow` | `false` | Compact bits target within network limit and header hash meets target |
 | `network` | `'mainnet'` | PoW limit lookup |
 
-Checks root/Tx/raw-witness CIDv1 digests, `v === 1`, inline header presence, `Block.tx === txs.length`, strictly increasing `tx.index`, BIP-144 `txid`/`wtxid` parity via `serializeBitcoinTx()`, and every `Tx.merkleProof` against `header.merkle` (missing proofs fail). Semantic failures accumulate in `errors`; structurally unreadable CARs/roots/links throw.
+Checks root/Tx/raw-witness CIDv1 digests, `v === 1`, inline header presence, `Block.tx === txs.length`, strictly increasing `tx.index`, BIP-144 `txid`/`wtxid` parity via `serializeBitcoinTx()`, and every `Tx.merkleProof` against `header.merkle` (missing proofs fail). Semantic failures accumulate in `errors`; unreadable CARs, malformed links and CID digest mismatches throw.
 
 ### `inspectCar`, `verifyCarChain`, `inspectPayload`
 
 - `inspectCar(carBytes)` → `{ archive, records, evidence, manifest }`: `manifest` from `buildBlockManifest()`; `evidence` (`EdgeEvidenceSummary`) separates present evidence (raw bytes, fee, proofs, prevouts, header) from unknown; `records` from `projectTacitRecords()`.
-- `verifyCarChain(carBytesList, { requireRooted? })` checks parent CIDs, increasing heights/tacit indexes, consecutive header previous links, and Merkle proofs; `requireRooted` requires block index `0` and null parent.
+- `verifyCarChain(carBytesList, { requireRooted? })` checks parent CIDs, increasing heights/tacit indexes, required headers, consecutive header previous links, and a required Merkle proof for every archived transaction; `requireRooted` requires block index `0` and null parent.
 - `scanBlock(block)` → `BlockScanReport`; `inspectPayload(payload)` → combined `OpcodeView` descriptor/acceptance/operation/outputs without throwing or validating state.
 
 ## Archive Decode / Re-encode
