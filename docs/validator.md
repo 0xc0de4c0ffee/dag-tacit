@@ -12,11 +12,14 @@ Facade in [`src/validator/index.ts`](../src/validator/index.ts) with injectable 
 
 | Option | Default | Effect |
 |---|---|---|
+| `trustedWtxids` | omitted | Map of lowercase display txids to independently trusted wtxids for this block. Missing entries and mismatches fail verification. |
 | `verifyHeaderHash` | `true` | `serializeBlockHeader()` + double-SHA256 equals `Block.hash` (safe for non-mainnet encodings) |
 | `verifyPow` | `false` | Compact bits target within network limit and header hash meets target |
 | `network` | `'mainnet'` | PoW limit lookup |
 
 Checks root/Tx/raw-witness CIDv1 digests, `v === 1`, inline header presence, `Block.tx === txs.length`, strictly increasing `tx.index`, BIP-144 `txid`/`wtxid` parity via `serializeBitcoinTx()`, and every `Tx.merkleProof` against `header.merkle` (missing proofs fail). Semantic failures accumulate in `errors`; unreadable CARs, malformed links and CID digest mismatches throw.
+
+Bitcoin txid proofs exclude witness data. By default, an embedded wtxid checks internal consistency only. To authenticate archived witnesses, supply `trustedWtxids` from an independently validated block. The CAR alone cannot establish Bitcoin witness inclusion or active-chain membership.
 
 ### `inspectCar`, `verifyCarChain`, `inspectPayload`
 

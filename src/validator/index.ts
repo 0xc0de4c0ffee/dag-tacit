@@ -399,6 +399,8 @@ export interface InspectedBlockCar {
 }
 
 export interface VerifyBlockCarOptions {
+  /** Independent lowercase display txid -> wtxid values for this block. When supplied, every archived tx must match. */
+  trustedWtxids?: ReadonlyMap<string, string>
   /** Verify 80-byte serialized Block.header double-SHA256 matches Block.hash (default: true). */
   verifyHeaderHash?: boolean
   /** Verify Block.header meets compact nBits PoW target for `network` (default: false). */
@@ -798,8 +800,12 @@ export class TacitValidator {
         errors.push(`Tx[${i}] ${txidHex}: serialized txid ${computedTxid} does not match Tx.txid`)
         txOk = false
       }
+      const computedWtxid = hashDisplayHex(rawBip144)
+      if (options.trustedWtxids !== undefined && options.trustedWtxids.get(txidHex) !== computedWtxid) {
+        errors.push(`Tx[${i}] ${txidHex}: trusted wtxid missing or mismatched`)
+        txOk = false
+      }
       if (tx.wtxid) {
-        const computedWtxid = hashDisplayHex(rawBip144)
         const wtxidHex = bytesToHex(tx.wtxid)
         if (computedWtxid !== wtxidHex) {
           errors.push(`Tx[${i}] ${txidHex}: serialized wtxid ${computedWtxid} does not match Tx.wtxid`)
