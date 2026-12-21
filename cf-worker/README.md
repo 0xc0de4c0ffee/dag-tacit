@@ -58,3 +58,7 @@ bun run d1:migrate:remote
 bun scripts/push-to-cf.ts
 wrangler deploy
 ```
+
+### Raw witness migration
+
+Apply D1 migration 0003 before ingesting new blocks. It preserves the current raw witness locator and allows one location per CID per height. Reindex existing CARs to recover older duplicate locations already overwritten by the previous schema.
